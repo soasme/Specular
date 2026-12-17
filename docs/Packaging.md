@@ -31,33 +31,34 @@ The setup test needs network access. It runs setup twice, starts five MCP server
 For a real agent check, use an approved test account and a small trusted project.
 Check the response, the usage report, and the run directory. Do not put login files in CI.
 
-## Configure publication once
+## Configure TestPyPI once
 
-1. Check ownership of `specular-cli` on TestPyPI and PyPI. A missing project page does not reserve the name.
-2. Create separate GitHub environments named `testpypi` and `pypi`. Restrict deployments to `main`.
-3. Require reviewers for both environments. Disable self-approval and administrator bypass where available.
-   Set the environment variable `SPECULAR_RELEASE_INDEX` to the matching name, `testpypi` or `pypi`, in GitHub's environment settings.
-   Do not set it at repository level. Without this configuration, the upload jobs stop.
-4. Configure [Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/) on each index.
-   Use owner `specular-org`, repository `Specular`, workflow `package.yml`, and the matching environment.
+Pull requests and pushes to `main` only build and test the package.
+The manual workflow uploads to TestPyPI, verifies the files, and stops.
+The release maintainer handles production PyPI separately.
+
+1. Use a [TestPyPI account](https://packaging.python.org/en/latest/guides/using-testpypi/). TestPyPI and PyPI have separate accounts and project names.
+2. Create the GitHub environment `testpypi`. Restrict deployments to `main` and require a reviewer.
+3. Set `SPECULAR_RELEASE_INDEX=testpypi` in that environment only. Without this variable, the upload job stops.
+4. Configure [Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/) for `specular-cli` on TestPyPI.
+   Use owner `specular-org`, repository `Specular`, workflow `package.yml`, and environment `testpypi`.
    For a new project, use a [pending publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).
-5. Restrict changes to release tags and the workflow to maintainers. Do not add a PyPI password or API token.
+5. Restrict changes to release tags and the workflow to maintainers. Do not put account credentials in GitHub.
 
 ## Release checklist
 
 1. Choose an unused version. Update the project, CLI, Codex plugin, version tests, lockfile, and release notes together.
-2. Review the changes on `main`. Check the source tests, Linux and macOS package tests, and dependency audit.
+2. Review the changes on `main`. Check the source tests and the Linux and macOS package tests.
 3. Check that a new release tag matches the reviewed commit and version. Do not reuse a tag from before packaging support.
 4. Run **Python package** from `main`. Enter the existing tag, for example `vX.Y.Z`. A push alone cannot publish.
-5. Download the workflow's `distributions` artifact. Compare its SHA-256 hashes with the job summary.
+5. Check the dependency audit. Download the `distributions` artifact. Compare its SHA-256 hashes with the job summary.
 6. In WSL2, install that wheel in a fresh environment. Run the setup test from this tag and record the results.
    Test an upgrade, a resumed run, and removal. Keep the run files. Check the UI of each configured agent for stale paths.
 7. Before approval, record the commit, hashes, WSL2 results, and live agent check in the release review.
-   If a check fails, reject the deployment. Approve only the TestPyPI job first.
-8. The workflow compares both TestPyPI files with the local build and tests the downloaded wheel.
-   Review this result before you approve PyPI. The upload jobs use the same artifact and request attestations.
-9. Check the hashes and attestations on PyPI. Install the exact version from PyPI in a new environment.
-   Check `specular --version`, `specular setup`, and a dry run before you announce the release.
+   If a check fails, reject the deployment. Otherwise, approve the TestPyPI upload.
+8. Check that `verify-testpypi` passes. It compares both downloads with the build and tests the downloaded wheel.
+9. Give the release maintainer the workflow link, tag, commit, and SHA-256 hashes.
+   For production, use the verified wheel and source archive from that run. Do not rebuild them.
 
 If a download checksum changes, stop. Review the upstream release before you change the expected hash.
 If a published version is defective, yank that version, notify users, and publish a new version.

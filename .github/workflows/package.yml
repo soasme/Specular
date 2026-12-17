@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing reviewed release tag on main (vX.Y.Z)
+        description: Existing reviewed tag on main for TestPyPI only (vX.Y.Z)
         required: true
         type: string
 
@@ -180,26 +180,3 @@ jobs:
           python -m venv "$RUNNER_TEMP/verify"
           "$RUNNER_TEMP/verify/bin/python" -m pip install --no-index --no-deps downloaded/*.whl
           "$RUNNER_TEMP/verify/bin/python" -I scripts/packaging/smoke.py
-
-  pypi:
-    needs: [build, verify-testpypi]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    environment: pypi
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-    steps:
-      - name: Require a configured release environment
-        env:
-          INDEX: ${{ vars.SPECULAR_RELEASE_INDEX }}
-        run: test "$INDEX" = pypi
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: distributions
-          path: dist
-      - env:
-          EXPECTED: ${{ needs.build.outputs.digest }}
-        run: test "$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" = "$EXPECTED"
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          attestations: true

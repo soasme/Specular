@@ -1,6 +1,7 @@
 """Run with the new environment's Python, outside the checkout. No provider calls."""
 
 import importlib.metadata
+import json
 import os
 import shutil
 import subprocess
@@ -83,6 +84,28 @@ def tool_checks(runtime):
     assert "2 distinct states" in Path("tlc.log").read_text()
 
 
+def check_upgrade(runtime, project):
+    """Changing only the CLI version must not replace tools or agent config."""
+    metadata = runtime / "setup.json"
+    state = json.loads(metadata.read_text())
+    state["setup_cli_version"] = "0.0.1"
+    metadata.write_text(json.dumps(state))
+    before = metadata.stat().st_mtime_ns
+    outputs = [
+        *runtime.glob("tools/*/.venv/pyvenv.cfg"),
+        *runtime.glob("lib/*.jar"),
+        *runtime.glob("tools/cfa/target/*-with-dependencies.jar"),
+        Path.home() / ".codex/config.toml",
+    ]
+    assert len(outputs) == 9
+    stamps = [(item.stat().st_ino, item.stat().st_mtime_ns) for item in outputs]
+    run(APP, "setup", "--check", timeout=180)
+    assert before == metadata.stat().st_mtime_ns
+    run(APP, "setup", "--tools-only", timeout=180)
+    assert stamps == [(item.stat().st_ino, item.stat().st_mtime_ns) for item in outputs]
+    assert (project / ".agents/skills/code-analysis/SKILL.md").is_file()
+
+
 def analysis_check(home, project, runtime):
     # Run the packaged launcher, prompt renderer, adapter and output handling.
     # Only the external provider CLI is a fixture.
@@ -160,15 +183,34 @@ def smoke(home):
         binary = home / "bin"
         binary.mkdir()
         codex = binary / "codex"
-        codex.write_text('#!/bin/sh\ntest "$1" = mcp && test "$2" = add\n')
+        codex.write_text("""#!/bin/sh
+set -eu
+test "$1" = mcp && test "$2" = add || exit 1
+mkdir -p "$HOME/.codex"
+printf '[mcp_servers.%s]\\ncommand = "%s"\\nargs = ["%s"]\\n[mcp_servers.%s.env]\\nSPECULAR_ROOT = "%s"\\n' \\
+  "$3" "$7" "$8" "$3" "${5#SPECULAR_ROOT=}" >> "$HOME/.codex/config.toml"
+""")
         codex.chmod(0o755)
         os.environ["PATH"] = str(binary) + os.pathsep + os.environ["PATH"]
+        isolated = home / "custom data"
+        blocked = subprocess.run(
+            [APP, "run", "--agent=codex", "--run-id=no-tools", "sample"],
+            input="",
+            text=True,
+            capture_output=True,
+            timeout=20,
+            env={**os.environ, "SPECULAR_HOME": str(isolated)},
+        )
+        assert blocked.returncode and "setup --tools-only" in blocked.stderr, blocked
+        assert not isolated.exists() and not (home / ".codex").exists()
         # Decline any other CLIs on the runner, in setup's prompt order.
         answers = ("n\n" if shutil.which("claude") else "") + "y\nlocal\ny\n" + "n\n" * 6
         for _ in range(2):
             assert "Setup completed." in run(APP, "setup", stdin=answers, timeout=600)
             assert (project / ".agents/skills/code-analysis/SKILL.md").is_file()
         (runtime,) = (state / "runtime").iterdir()
+        assert len(runtime.name) == 16 and runtime.name.isalnum()
+        check_upgrade(runtime, project)
         tool_checks(runtime)
         analysis_check(home, project, runtime)
         print("Setup, repeat setup, local skills, MCP, SANY, CFA and TLC passed.")

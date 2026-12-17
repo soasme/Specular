@@ -13,6 +13,7 @@ import pytest
 
 from specular import jars, layout, registrations, runtime
 from specular.adapters.utils.run_lock import inherited_run_lock_fds
+from specular.pipelinelib import Pipeline
 
 
 @pytest.fixture()
@@ -113,6 +114,62 @@ def test_leases_are_shared_and_inherited(tmp_path: Path) -> None:
     with runtime.lease(tmp_path, exclusive=True), pytest.raises(ValueError, match="in use"), runtime.lease(tmp_path):
         pytest.fail("launch during setup")
     assert not inherited_run_lock_fds()
+
+
+@pytest.mark.parametrize("mode", ["ci", "decline", "repair", "redirect", "eof"])
+def test_missing_tools_never_launch_early(mode: str, tools: runtime.Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CI", raising=False)
+    if mode == "ci":
+        monkeypatch.setenv("CI", "true")
+    with (
+        patch.object(runtime, "Runtime", return_value=tools),
+        patch.object(tools, "inspect", side_effect=[{"cfa": "missing"}, {}]),
+        patch.object(tools, "repair") as repair,
+        patch.object(runtime, "prerequisites"),
+        patch.object(runtime, "check_java"),
+        patch.object(sys.stdin, "isatty", return_value=mode != "redirect"),
+        patch.object(sys.stdout, "isatty", return_value=True),
+        patch(
+            "builtins.input",
+            side_effect=EOFError if mode == "eof" else None,
+            return_value="n" if mode == "decline" else "y",
+        ) as prompt,
+        contextlib.ExitStack() as stack,
+    ):
+        if mode == "repair":
+            runtime.preflight(stack, {"validate"}, set())
+            repair.assert_called_once_with(runtime.ALL)
+            assert inherited_run_lock_fds()
+        else:
+            with pytest.raises(SystemExit):
+                runtime.preflight(stack, {"validate"}, set())
+            repair.assert_not_called()
+            assert not inherited_run_lock_fds()
+        assert prompt.call_count == (0 if mode in {"ci", "redirect"} else 1)
+
+
+def test_analysis_only_skips_model_tools(tools: runtime.Runtime) -> None:
+    with (
+        patch.object(runtime, "Runtime", return_value=tools),
+        patch.object(tools, "inspect") as inspect,
+        contextlib.ExitStack() as stack,
+    ):
+        runtime.preflight(stack, {"analyze"}, set())
+        inspect.assert_not_called()
+
+
+def test_rejected_preflight_does_not_create_run(tmp_path: Path) -> None:
+    p = Pipeline()
+    assert p.parse_args(["--run-id=untouched", "example"]) is None
+    with (
+        contextlib.ExitStack() as stack,
+        patch.object(p, "run_storage_root", return_value=tmp_path),
+        patch.object(runtime, "check_agents", side_effect=ValueError("missing CLI")),
+        pytest.raises(SystemExit, match="missing CLI"),
+    ):
+        p._runtime_stack = stack
+        p.resolve_run_dir(acquire_lock=True)
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("agent", ["claude", "project", "cursor", "kiro", "agy", "copilot", "codex"])
@@ -226,6 +283,22 @@ def test_interrupted_update_restores_previous_tools(tools: runtime.Runtime) -> N
     assert not runtime.Runtime(tools.root).inspect()
 
 
+def test_blocked_check_does_not_consume_ci_attempt(tmp_path: Path) -> None:
+    from specular.ci_store import CIError
+    from specular.github_ci import GitHubCI
+
+    ci = GitHubCI(tmp_path / "ci", tmp_path / "repo", tmp_path / "reports", [])
+    attempt = tmp_path / "attempt.json"
+    with (
+        patch.object(runtime, "check_agents", side_effect=ValueError("missing CLI")),
+        patch.object(ci, "_invoke") as invoke,
+        pytest.raises(CIError, match="missing CLI"),
+    ):
+        ci._run_check("a" * 40, candidate=False, attempt_path=attempt)
+    invoke.assert_not_called()
+    assert not attempt.exists()
+
+
 def test_restoring_identical_tlc_does_not_require_maven(tools: runtime.Runtime) -> None:
     adopt(tools)
     path = tools.output(jars.TLC)
@@ -240,3 +313,29 @@ def test_restoring_identical_tlc_does_not_require_maven(tools: runtime.Runtime) 
         tools.repair()
         rebuild.assert_not_called()
     assert not runtime.Runtime(tools.root).inspect()
+
+
+def test_failed_preflight_preserves_fresh_context_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = tmp_path / "old-run"
+    run.mkdir()
+    metadata = run / "run.json"
+    metadata.write_text('{"run_id":"old-run","cli_version":"1.6.0"}')
+    checkpoint = run / ".specular-resume"
+    checkpoint.mkdir()
+    marker = checkpoint / "original"
+    marker.write_text("unfinished")
+    monkeypatch.delenv("SPECULAR_RUN_DIR", raising=False)
+    pipeline = Pipeline()
+    assert pipeline.parse_args(["--run-id=old-run", "--fresh-context", "example"]) is None
+    with (
+        contextlib.ExitStack() as stack,
+        patch.dict(os.environ),
+        patch.object(pipeline, "run_storage_root", return_value=tmp_path),
+        patch.object(runtime, "check_agents", side_effect=ValueError("missing CLI")),
+        pytest.raises(SystemExit, match="missing CLI"),
+    ):
+        pipeline._runtime_stack = stack
+        pipeline.resolve_run_dir()
+    assert marker.read_text() == "unfinished"
+    assert json.loads(metadata.read_text())["cli_version"] == "1.6.0"
+    assert not (tmp_path / "latest").is_symlink()

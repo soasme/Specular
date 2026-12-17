@@ -91,6 +91,13 @@ class CliE2E(unittest.TestCase):
         root = Path(d.name).resolve() / "specroot"
         (root / "src").mkdir(parents=True)
         shutil.copytree(REAL_PKG, root / "src" / "specular", ignore=shutil.ignore_patterns("__pycache__"))
+        # The hermetic specroot contains no JVM, Maven build or Python tool
+        # environments. Stub only the component probe, not the run/CI guards.
+        with (root / "src/specular/runtime.py").open("a") as fixture:
+            fixture.write("\nRuntime.inspect = lambda self, *args, **kwargs: {}\n")
+            fixture.write("prerequisites = lambda required: None\n")
+            # These tests replace adapter scripts, not native CLI binaries.
+            fixture.write("check_agents = lambda agents: None\n")
         shutil.copytree(REAL_LAUNCH, root / "scripts" / "launch", ignore=shutil.ignore_patterns("__pycache__"))
         (root / "scripts" / "exp").mkdir(parents=True, exist_ok=True)
         shutil.copy2(REAL_SCHEDULER, root / "scripts" / "exp" / "scheduler.sh")

@@ -41,7 +41,7 @@ if __package__ in (None, ""):
     sys.modules["specular.phaselib"] = sys.modules[__name__]
 import specular.progress as progress
 from specular import brief as modeling_brief
-from specular import layout, output_contract, policy_recovery, quota, rename_check, resumelib, tlc_tasks
+from specular import layout, output_contract, policy_recovery, quota, rename_check, resumelib, runtime, tlc_tasks
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
@@ -786,6 +786,7 @@ def _activate_private_sources(ws: Workspace, names: list[str]) -> None:
 class Phase:
     """Base launcher. Subclasses set the per-phase specifics; `run` is shared."""
 
+    _runtime_stack: contextlib.ExitStack | None = None
     key = ""  # cli name (e.g. "code_analysis")
     title = ""  # banner title
     usage = ""  # --help text: the bash launcher's header comment, extracted verbatim
@@ -1306,6 +1307,8 @@ class Phase:
             print(f"ERROR: Unknown agent '{agent}' — adapter not found at {adapter}")
             return 1
         warn_unsandboxed_agents([agent])
+        if self._runtime_stack is not None and not dry_run and not check_only:
+            runtime.preflight(self._runtime_stack, {self.key}, {agent}, interactive=self.key != "incremental")
         self._rate_limit_agent = agent
 
         ws = Workspace(targets, artifact=artifact, opts=extra)
@@ -3954,6 +3957,8 @@ Output:
         if not phase or not targets:
             print("Usage: specular review <analysis|specgen|validation> name [name ...]")
             return 1
+        if self._runtime_stack is not None:
+            runtime.preflight(self._runtime_stack, {"review"}, {agent})
 
         adapter = LAUNCH_DIR / "adapters" / f"{agent}.sh"
         if not adapter.is_file():
@@ -4594,7 +4599,11 @@ def main(argv: list[str]) -> int:
     previous_recorder = _RESOURCE_RECORDER
     _RESOURCE_RECORDER = recorder
     try:
-        return PHASES[argv[0]].run(argv[1:])
+        phase = PHASES[argv[0]]
+        with contextlib.ExitStack() as stack:
+            phase._runtime_stack = stack
+            stack.callback(setattr, phase, "_runtime_stack", None)
+            return phase.run(argv[1:])
     finally:
         _RESOURCE_RECORDER = previous_recorder
 

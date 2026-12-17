@@ -430,3 +430,75 @@ def setup(action: str, project: Path) -> int:
     except KeyboardInterrupt:
         print("Setup interrupted. Run 'specular setup --tools-only' to continue.", file=sys.stderr)
         return 130
+
+
+AGENT_COMMANDS = {"claude-code": "claude", "copilot-cli": "copilot", "cursor-cli": "cursor-agent"}
+MODEL_PHASES = {"spec_generation", "spec_validation", "specgen", "validate", "repair", "main", "incremental"}
+
+
+def components(phases: set[str]) -> frozenset[str]:
+    if phases & {"validate", "spec_validation", "repair", "main", "incremental"}:
+        return ALL
+    if phases & MODEL_PHASES:
+        return frozenset({*jars.RELEASES, "spec_analyzer", "cfa", "inv_checking_tool"})
+    return frozenset()
+
+
+def check_agents(agents: set[str]) -> None:
+    missing = []
+    for agent in sorted(agents):
+        # Custom adapter scripts need not have a same-named executable.
+        if agent not in {*AGENT_COMMANDS, "pi", "codex", "opencode", "kiro-cli", "agy"}:
+            continue
+        binary = AGENT_COMMANDS.get(agent, agent)
+        if not shutil.which(binary):
+            missing.append(binary)
+    if missing:
+        raise ValueError(
+            f"Cannot find {', '.join(missing)} on PATH. Install the selected agent or choose another agent."
+        )
+
+
+def preflight(stack: contextlib.ExitStack, phases: set[str], agents: set[str], *, interactive: bool = True) -> None:
+    """Keep a shared lease through the last native process. Never upgrade a shared lock in place."""
+    required = components(phases)
+    if not phases:
+        return
+    try:
+        check_agents(agents)
+        prerequisites(required)
+        if not required:
+            path = layout.runtime_root(ROOT)
+            if path.is_dir():
+                stack.enter_context(lease(path))
+            return
+        runtime = Runtime()
+        for attempt in range(2):
+            with contextlib.ExitStack() as inspection:
+                if runtime.path.is_dir():
+                    inspection.enter_context(lease(runtime.path))
+                    runtime.reload()
+                    before = runtime.records.copy()
+                    issues = runtime.inspect(required)
+                    if not issues:
+                        if before != runtime.records:
+                            # Discovery is optional on read-only checkouts. Never mutate tools here.
+                            with contextlib.suppress(OSError):
+                                runtime.save()
+                        stack.enter_context(inspection.pop_all())
+                        return
+                else:
+                    issues = {"runtime": f"Missing runtime: {runtime.path}"}
+            print("Specular cannot start the run.", file=sys.stderr)
+            show_issues(issues)
+            if attempt or not interactive or os.environ.get("CI") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+                break
+            if input("Repair these tools and continue? [y/N] ").strip().lower() not in {"y", "yes"}:
+                break
+            check_java("java")
+            runtime.repair(required)
+        raise ValueError("No agent started. Run 'specular setup --tools-only' to repair the tools.")
+    except (EOFError, KeyboardInterrupt):
+        raise SystemExit("Run cancelled. No agent started.") from None
+    except ERRORS as exc:
+        raise SystemExit(f"ERROR: {exc}") from None

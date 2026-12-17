@@ -71,7 +71,7 @@ import sys
 import threading
 import time
 from collections.abc import Collection, Mapping, Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -79,7 +79,8 @@ from pathlib import Path
 # not src/; add the package root as pipelinelib does.
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from specular import layout, quota
+from specular import layout, quota, runtime
+from specular.adapters.utils.run_lock import inherited_run_lock_fds
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.agent_config import AgentConfigError, load_agent_routing
 
@@ -513,7 +514,9 @@ class Scheduler:
         for attempt in range(1, max_retries + 1):
             start_ts = int(time.time())
             with open(task_log, "w") as lf:
-                rc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, check=False).returncode
+                rc = subprocess.run(
+                    cmd, stdout=lf, stderr=subprocess.STDOUT, check=False, pass_fds=inherited_run_lock_fds()
+                ).returncode
             elapsed = int(time.time()) - start_ts
             if rc == 0:
                 self.log(f"DONE  #{idx + 1} {name}  (success, {elapsed}s, attempt {attempt})")
@@ -631,6 +634,25 @@ class Scheduler:
             self.log("Empty queue")
             return 0
 
+        with ExitStack() as stack:
+            if not self.dry_run and not self.setup_only:
+                from specular.pipelinelib import Pipeline
+
+                phases: set[str] = set()
+                agents: set[str] = set()
+                for target, flags in zip(self.task_targets, self.task_flags, strict=True):
+                    pipeline = Pipeline()
+                    rc = pipeline.parse_args([*flags.split(), target])
+                    if rc is not None:
+                        return rc
+                    if not pipeline.dry_run:
+                        task_phases, task_agents = pipeline.runtime_requirements()
+                        phases.update(task_phases)
+                        agents.update(task_agents)
+                runtime.preflight(stack, phases, agents, interactive=False)
+            return self._run_queue()
+
+    def _run_queue(self) -> int:
         self.log("--- Setup phase ---")
         for i in range(len(self.task_targets)):
             self.setup_task(i)

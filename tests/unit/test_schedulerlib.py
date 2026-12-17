@@ -25,6 +25,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from specular import quota
 from specular import schedulerlib as sl
@@ -543,7 +544,7 @@ class TestSetupTask(WorkerBase):
         qf = self.tmp() / "tasks.queue"
         qf.write_text("footest|foo/bar|Go|r\n")
         s.queue_file = str(qf)
-        with self.assertRaises(SystemExit) as cm:
+        with patch("specular.runtime.preflight"), self.assertRaises(SystemExit) as cm:
             s.main()
         self.assertEqual(cm.exception.code, 128)
         self.assertFalse((Path(s.log_dir) / "status" / "0").exists())

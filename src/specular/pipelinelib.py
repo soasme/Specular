@@ -53,6 +53,7 @@ from specular import (
     rename_check,
     resumelib,
     rules,
+    runtime,
 )
 from specular import quota as _quota
 from specular.adapters.utils.resume import RESUME_STATE_FAILURE_RC
@@ -404,6 +405,7 @@ class Pipeline:
         self._policy_retries_given = False
         self._transient_resumes_given = False
         self.dry_run = False
+        self._runtime_stack: contextlib.ExitStack | None = None
         self.skip_analysis = False
         self.skip_specgen = False
         self.skip_harness = False
@@ -1656,6 +1658,37 @@ class Pipeline:
             return f"CI verdict: {verdict}", ci_verdict.exit_code(verdict)
         return None, exit_code
 
+    def runtime_requirements(self) -> tuple[set[str], set[str]]:
+        skipped = {
+            "analyze": self.skip_analysis,
+            "specgen": self.skip_specgen,
+            "harness": self.skip_harness,
+            "validate": self.skip_validation,
+            "confirm": self.skip_confirmation,
+            "classify": self.skip_classification,
+            "repair": self.skip_repair_loop or self.skip_confirmation or self.confirm_first == "only",
+            "review:analysis": self.skip_reviews or self.skip_analysis,
+            "review:specgen": self.skip_reviews or self.skip_specgen,
+            "review:validation": self.skip_reviews or self.skip_validation,
+        }
+        routes = self._route_specs()
+        phases = {phase for phase in routes if not skipped.get(phase)}
+        if self._manual_resume_phase in routes:
+            phases.add(self._manual_resume_phase)
+        agents = {self._agent_selection(routes[p][0], fallback=routes[p][1]).agent for p in phases}
+        return phases, agents
+
+    def _check_runtime(self) -> None:
+        if self.dry_run or self._runtime_stack is None:
+            return
+        runtime.preflight(
+            self._runtime_stack,
+            *self.runtime_requirements(),
+            interactive=not (
+                self.ci_init or getattr(self, "incremental", False) or os.environ.get("SPECULAR_CI_RECEIPT")
+            ),
+        )
+
     def resolve_run_dir(self, *, acquire_lock: bool = False) -> int | None:
         """Establish the per-run root. Returns an exit code for an invalid
         --run-id (pre-tee, like the option errors), None to proceed.
@@ -1667,6 +1700,7 @@ class Pipeline:
         — the $PWD-derived legacy layout now needs --no-isolate).
         """
         if not self.isolate:
+            self._check_runtime()
             # explicit --no-isolate: guaranteed-legacy for the whole tree —
             # the phase children must not re-isolate off an ambient run dir
             os.environ.pop("SPECULAR_RUN_DIR", None)
@@ -1692,6 +1726,8 @@ class Pipeline:
             self.run_dir = self.run_storage_root() / self.run_id
 
         run_preexisting = self.run_dir.exists()
+        if not run_preexisting:
+            self._check_runtime()
         locked_here = False
 
         def fail(code: int = 1) -> int:
@@ -1773,6 +1809,7 @@ class Pipeline:
                         self._restore_resume_configuration(stored_configuration, allow_overrides=True)
                         if metadata is not None and metadata.get("ci_init", False) != self.ci_init:
                             raise resumelib.ResumeError("CI initialization mode disagrees with run metadata")
+                    self._check_runtime()
                     self._invalidate_fresh_context_summaries()
                     resumelib.initialize_run(self.run_dir, reset=True)
                     os.environ[resumelib.FRESH_ENV] = "1"
@@ -1832,6 +1869,9 @@ class Pipeline:
             except resumelib.ResumeError as exc:
                 print(f"ERROR: {exc}", file=sys.stderr)
                 return fail()
+
+        if run_preexisting and not (self._run_id_given and self.fresh_context):
+            self._check_runtime()
 
         if self.guidance_path is not None and self.guidance_text is None:
             try:
@@ -2018,6 +2058,7 @@ class Pipeline:
         model, effort = self._resolved_run_tuning(default_selection)
         resume_configuration = self._resume_configuration_document()
         meta: dict[str, object] = {
+            "cli_version": runtime.VERSION,
             "run_id": self.run_id,
             "created": _date_iseconds(),
             "argv": self.argv,
@@ -4648,6 +4689,11 @@ def _invocation_boundary(invocation_id: str, status: str) -> str:
 
 
 def main(argv: list[str]) -> int:
+    with contextlib.ExitStack() as stack:
+        return _dispatch(argv, stack)
+
+
+def _dispatch(argv: list[str], stack: contextlib.ExitStack) -> int:
     rename_check.exit_on_legacy_settings()
     exit_on_invalid_switches()
     # bash echo flushed per line; python block-buffers when stdout is a pipe
@@ -4669,7 +4715,12 @@ def main(argv: list[str]) -> int:
         return rc
     if p.should_confirm_without_guidance_before_resolve() and not p.confirm_without_guidance():
         return 1
-    rc = p.resolve_run_dir(acquire_lock=True)
+    p._runtime_stack = stack
+    try:
+        rc = p.resolve_run_dir(acquire_lock=True)
+    except BaseException:
+        p._release_run_lock()
+        raise
     if rc is not None:
         return rc  # invalid --run-id: pre-tee exit, like the option errors
 

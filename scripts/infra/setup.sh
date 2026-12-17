@@ -12,7 +12,7 @@ fi
 usage() {
   cat <<'EOF'
 Usage:
-  specular setup
+  specular setup [--check | --tools-only]
 
 Install Specular's TLA+ tools, Python environments, agent skills, and MCP integrations.
 
@@ -20,12 +20,17 @@ This interactive command may download dependencies, build local tools, and
 update agent configuration.
 
 Options:
-  -h, --help  Show this help and exit
+  --check       Inspect tools and agent configuration without changes
+  --tools-only  Install or repair tools without agent configuration
+  -h, --help    Show this help and exit
 EOF
 }
 
+action=setup
 if (( $# == 0 )); then
   :
+elif (( $# == 1 )) && [[ "$1" == "--check" || "$1" == "--tools-only" ]]; then
+  action="$1"
 elif (( $# == 1 )) && [[ "$1" == "-h" || "$1" == "--help" ]]; then
   usage
   exit 0
@@ -295,53 +300,6 @@ setup_codex_plugin() {
   print_status "Rerun specular setup and choose 'plugin' again to update the Codex plugin."
 }
 
-setup_python_tool_env() {
-  local tool_name="$1"
-  local tool_dir="$2"
-  local venv_dir="$3"
-  local python_path="$4"
-  local requirements_file="${5:-}"
-
-  if [[ ! -d "$tool_dir" ]]; then
-    print_error "$tool_name directory not found: $tool_dir"
-    exit 1
-  fi
-
-  print_status "Setting up $tool_name Python environment..."
-  if ! python3 -I -m venv "$venv_dir"; then
-    print_error "Cannot create $venv_dir. Check Python venv support and write permissions, then run specular setup again."
-    exit 1
-  fi
-  local packages=("mcp<2")
-  if [[ -n "$requirements_file" ]]; then
-    packages=(-r "$requirements_file")
-  fi
-  if ! "$python_path" -I -m pip install -q --upgrade pip ||
-     ! "$python_path" -I -m pip install -q "${packages[@]}"; then
-    print_error "Cannot install $tool_name dependencies. Check the pip error above, then run specular setup again."
-    exit 1
-  fi
-
-  print_success "$tool_name dependencies installed"
-}
-
-build_cfa_jar() {
-  local project_root="$1"
-  local cfa_dir="$2"
-
-  if [[ ! -d "$cfa_dir" ]]; then
-    print_error "CFA tool directory not found: $cfa_dir"
-    exit 1
-  fi
-
-  print_status "Building CFA jar for spec_analyzer..."
-  if ! (cd "$cfa_dir" && mvn -q package -DskipTests); then
-    print_error "The CFA build failed. Check the Maven error and JAVA_HOME, then run specular setup again."
-    exit 1
-  fi
-  print_success "CFA jar built"
-}
-
 # ─── Main ────────────────────────────────────────────────────────────────────
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -361,12 +319,15 @@ if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null
   exit 1
 fi
 print_success "Python found: $(python3 --version 2>&1)"
-python3 -I -B "$SCRIPT_DIR/setup_prereqs.py"
+if [[ "$action" != setup ]]; then
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" "$action" "$(pwd -P)"
+  exit 0
+fi
 
 if [[ "$PROJECT_ROOT" == */specular_cli/_runtime ]]; then
   LOCAL_ROOT="$(pwd -P)"
-  RUNS_DIR="$HOME/.specular/runs"
   layout="$PROJECT_ROOT/src/specular/layout.py"
+  RUNS_DIR="$(python3 -I -B "$layout" --data)/runs"
   PROJECT_ROOT="$(python3 -I -B "$layout" --path)"
 fi
 detected=()
@@ -375,8 +336,8 @@ for cli in claude codex copilot opencode pi agy cursor-agent kiro-cli; do
 done
 printf 'Detected agent commands: %s\n' "${detected[*]:-none}"
 printf 'Tools: %s\nProject for local agent configuration: %s\n' "$PROJECT_ROOT" "$LOCAL_ROOT"
-echo "Setup downloads and verifies the TLA+ tools, creates five Python environments,"
-echo "and builds the analyzer. You choose which agents to configure."
+echo "Setup checks existing tools and repairs missing or incompatible components."
+echo "Repairs can download dependencies and build the analyzer. You choose which agents to configure."
 # Piped input already contains answers to the agent questions.
 if [[ -t 0 ]]; then
   while true; do
@@ -388,25 +349,13 @@ if [[ -t 0 ]]; then
     esac
   done
 fi
-if [[ -n "${layout:-}" ]]; then
-  PROJECT_ROOT="$(python3 -I "$layout")"
-fi
-# Keep the directory lock on the shell's descriptor until setup exits.
-exec 9< "$PROJECT_ROOT"
-python3 -I -c '
-import fcntl, sys
-try:
-    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    sys.exit("Another setup is in progress. Wait for it to finish, then run specular setup again.")
-'
+python3 -I -B "$SCRIPT_DIR/runtime_setup.py" setup "$LOCAL_ROOT"
 # Run the remaining setup from the trusted checkout rather than the caller's directory.
 cd "$PROJECT_ROOT"
 TRACE_DEBUGGER_DIR="$PROJECT_ROOT/tools/trace_debugger"
 TRACE_DEBUGGER_VENV="$TRACE_DEBUGGER_DIR/.venv"
 TRACE_DEBUGGER_PYTHON="$TRACE_DEBUGGER_VENV/bin/python"
 TRACE_DEBUGGER_SERVER="$TRACE_DEBUGGER_DIR/mcp_server.py"
-TOOLS_CFA_DIR="$PROJECT_ROOT/tools/cfa"
 SPEC_ANALYZER_DIR="$PROJECT_ROOT/tools/spec_analyzer"
 SPEC_ANALYZER_VENV="$SPEC_ANALYZER_DIR/.venv"
 SPEC_ANALYZER_PYTHON="$SPEC_ANALYZER_VENV/bin/python"
@@ -429,59 +378,6 @@ AGY_MCP_CONFIG="$HOME/.gemini/config/mcp_config.json"
 # so the tool's own timeout result reaches the agent first. A negative value
 # would also drop the connect limit.
 AGY_MCP_TIMEOUT_SECONDS=1800
-
-print_status "Checking TLA+ jars..."
-python3 -I "$SCRIPT_DIR/setup_jars.py" "$PROJECT_ROOT/lib"
-
-_tlc_out="$(java -cp "$PROJECT_ROOT/lib/tla2tools.jar" tlc2.TLC -help 2>&1 || true)"
-if echo "$_tlc_out" | grep -q "TLA+"; then
-  print_success "TLA+ tool invocation verified"
-else
-  print_error "TLA+ verification failed. Install JDK 21 and run specular setup again."
-  exit 1
-fi
-
-# ─── Python tool environments ────────────────────────────────────────────────
-
-setup_python_tool_env \
-  "trace debugger" \
-  "$TRACE_DEBUGGER_DIR" \
-  "$TRACE_DEBUGGER_VENV" \
-  "$TRACE_DEBUGGER_PYTHON" \
-  "$TRACE_DEBUGGER_DIR/requirements.txt"
-
-build_cfa_jar "$PROJECT_ROOT" "$TOOLS_CFA_DIR"
-
-setup_python_tool_env \
-  "spec analyzer" \
-  "$SPEC_ANALYZER_DIR" \
-  "$SPEC_ANALYZER_VENV" \
-  "$SPEC_ANALYZER_PYTHON" \
-  "$SPEC_ANALYZER_DIR/requirements.txt"
-
-setup_python_tool_env \
-  "invariant checking tool" \
-  "$INV_CHECKING_TOOL_DIR" \
-  "$INV_CHECKING_TOOL_VENV" \
-  "$INV_CHECKING_TOOL_PYTHON"
-
-# Registered per CI invocation, not in the user's global Agent configuration.
-setup_python_tool_env \
-  "CI context control" \
-  "$PROJECT_ROOT/tools/context_control" \
-  "$PROJECT_ROOT/tools/context_control/.venv" \
-  "$PROJECT_ROOT/tools/context_control/.venv/bin/python" \
-  "$PROJECT_ROOT/tools/context_control/requirements.txt"
-
-# ─── Skills directory check ──────────────────────────────────────────────────
-
-# Registered per invocation for both ordinary and incremental runs.
-setup_python_tool_env \
-  "TLC task tools" \
-  "$PROJECT_ROOT/tools/tlc_tools" \
-  "$PROJECT_ROOT/tools/tlc_tools/.venv" \
-  "$PROJECT_ROOT/tools/tlc_tools/.venv/bin/python" \
-  "$PROJECT_ROOT/tools/tlc_tools/requirements.txt"
 
 if [[ ! -d "$SKILLS_SOURCE" ]]; then
   print_error "Skills directory not found: $SKILLS_SOURCE"

@@ -1,36 +1,19 @@
-"""Check the local toolchain before setup creates files or downloads tools."""
+"""Optional first-install toolchain check. An existing runtime needs no compiler."""
 
-import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
-
-def require(command: str, package: str) -> None:
-    if not shutil.which(command):
-        sys.exit(f"Cannot find {command} on PATH. Install {package} and run specular setup again.")
-
-
-def check_java(command: str) -> str:
-    require(command, "JDK 21 or later")
-    try:
-        version = subprocess.check_output([command, "-version"], stderr=subprocess.STDOUT, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError) as exc:
-        sys.exit(f"Cannot run {command} -version: {exc}. Check your JDK installation.")
-    match = re.search(r'^(?:javac |(?:openjdk|java) version ")(\d+).*', version, re.MULTILINE)
-    if match and int(match[1]) >= 21:
-        return match[0]
-    sys.exit(f"Cannot use {command}. Put JDK 21 or later first on PATH and run specular setup again.")
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from specular.runtime import ALL, check_java, prerequisites  # noqa: E402
 
 if __name__ == "__main__":
     try:
-        import ensurepip  # noqa: F401
-        import venv  # noqa: F401
-    except ImportError:
-        sys.exit(f"Install venv and ensurepip for {sys.executable}, then run specular setup again.")
-    require("git", "Git")
-    require("mvn", "Maven")
-    print(f"  Java: {check_java('java')}")
-    print(f"  Compiler: {check_java('javac')}")
-    print("  Git and Maven: found")
+        prerequisites(ALL)
+        check_java("java")
+        check_java("javac")
+        if not shutil.which("mvn"):
+            sys.exit("Install Maven to build the analyzer.")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))

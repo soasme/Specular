@@ -79,3 +79,20 @@ def test_reject_incompatible_pair_without_replacing_original(tmp_path: Path) -> 
     ):
         jars.install(tmp_path, refresh={jars.TLC})
     assert tlc.read_bytes() == before
+
+
+def test_custom_home_and_stable_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "工具 storage"
+    monkeypatch.setenv("SPECULAR_HOME", str(home))
+    bundle = tmp_path / "specular_cli/_runtime"
+    target = layout.runtime_root(bundle)
+    assert target.parent == home / "runtime"
+    assert len(target.name) == 16
+    with patch("specular.cli.VERSION", "9.9.9"):
+        assert layout.runtime_root(bundle) == target
+    assert layout.runtime_root(ROOT) == layout.data_root(ROOT) == ROOT
+    for bad in ("", "relative"):
+        monkeypatch.setenv("SPECULAR_HOME", bad)
+        with pytest.raises(SystemExit, match="absolute"):
+            layout.runtime_root(bundle)
+        assert layout.runtime_root(ROOT) == ROOT

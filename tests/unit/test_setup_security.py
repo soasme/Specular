@@ -16,7 +16,7 @@ COPILOT_MCP_HELPER = REPO_ROOT / "scripts" / "infra" / "copilot_mcp.sh"
 SKILL_INSTALLER = REPO_ROOT / "src" / "specular" / "skill_install.py"
 SETUP_HELP = """\
 Usage:
-  specular setup
+  specular setup [--check | --tools-only]
 
 Install Specular's TLA+ tools, Python environments, agent skills, and MCP integrations.
 
@@ -24,7 +24,9 @@ This interactive command may download dependencies, build local tools, and
 update agent configuration.
 
 Options:
-  -h, --help  Show this help and exit
+  --check       Inspect tools and agent configuration without changes
+  --tools-only  Install or repair tools without agent configuration
+  -h, --help    Show this help and exit
 """
 
 
@@ -34,6 +36,7 @@ class TestSetupHelp(unittest.TestCase):
             Path("specular"),
             Path("src/specular/cli.py"),
             Path("src/specular/rename_check.py"),
+            Path("src/specular/adapters/utils/switches.py"),
             Path("scripts/infra/setup.sh"),
         ):
             destination = root / relative
@@ -305,8 +308,7 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
             with self.subTest(agent=agent), tempfile.TemporaryDirectory() as tmp:
                 result, commands = self.run_setup(Path(tmp), {agent}, "y\n")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("tools/context_control/requirements.txt", commands)
-                self.assertIn("tools/tlc_tools/requirements.txt", commands)
+                self.assertIn("runtime_setup.py\tsetup", commands)
                 self.assertIn("src/specular/skill_install.py", commands)
                 self.assertIn(destination, commands)
                 self.assertIn("registered automatically for incremental runs", result.stdout)
@@ -463,8 +465,10 @@ class TestSetupPythonIsolation(unittest.TestCase):
         self.assertIn('source "$SCRIPT_DIR/copilot_mcp.sh"', setup)
         self.assertIn('python3 -I "$PROJECT_ROOT/src/specular/skill_install.py"', setup)
         self.assertIn('python3 -I "$SCRIPT_DIR/setup_codex_plugin.py"', setup)
-        self.assertIn('python3 -I -m venv "$venv_dir"', setup)
-        self.assertIn('"$python_path" -I -m pip', setup)
+        self.assertIn('python3 -I -B "$SCRIPT_DIR/runtime_setup.py"', setup)
+        manager = (REPO_ROOT / "src/specular/runtime.py").read_text()
+        self.assertIn('sys.executable, "-I", "-m", "venv"', manager)
+        self.assertIn('str(self.output(name)), "-I", "-m", "pip"', manager)
         self.assertIn('--shadow-root "$CLAUDE_USER_CONFIG_DIR/skills"', setup)
         self.assertIn('COPILOT_USER_CONFIG_DIR="${COPILOT_HOME:-$HOME/.copilot}"', setup)
         self.assertIn('--shadow-root "$COPILOT_USER_CONFIG_DIR/skills"', setup)

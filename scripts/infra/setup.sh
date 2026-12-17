@@ -4,6 +4,11 @@
 
 set -euo pipefail
 
+# Use the CLI interpreter for setup helpers without changing the agent's PATH.
+if [[ -n "${SPECULAR_PYTHON:-}" ]]; then
+  python3() { "$SPECULAR_PYTHON" "$@"; }
+fi
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -87,7 +92,7 @@ ask_yn() {
 
 # Prompt user to choose global or local install. Prints "global" or "local".
 ask_scope() {
-  local question="Install $1 skills globally (all projects) or locally (this Specular checkout only)?"
+  local question="Install $1 skills globally (all projects) or locally ($LOCAL_ROOT)?"
   local answer
   while true; do
     if ! read -rp "$(echo -e "${BLUE}[?]${NC} ${question} (global/local): ")" answer && [[ -z "$answer" ]]; then
@@ -95,7 +100,11 @@ ask_scope() {
     fi
     case "$answer" in
       [Gg]|[Gg][Ll][Oo][Bb][Aa][Ll]) echo "global"; return 0 ;;
-      [Ll]|[Ll][Oo][Cc][Aa][Ll]) echo "local"; return 0 ;;
+      [Ll]|[Ll][Oo][Cc][Aa][Ll])
+        if [[ "$LOCAL_ROOT" == "$PROJECT_ROOT" ]] || ask_yn "Install local files in $LOCAL_ROOT?" >&2; then
+          echo "local"; return 0
+        fi
+        ;;
       *) echo "  Please answer global or local." >&2 ;;
     esac
   done
@@ -142,7 +151,7 @@ setup_skills() {
 }
 
 warn_local_skills_scope() {
-  print_warning "Local skills are discoverable only when the agent starts in $PROJECT_ROOT or one of its subdirectories."
+  print_warning "Local skills are discoverable only when the agent starts in $LOCAL_ROOT or one of its subdirectories."
 }
 
 setup_claude_mcp() {
@@ -154,12 +163,13 @@ setup_claude_mcp() {
 
   print_status "Configuring $mcp_name MCP for Claude Code (scope: $scope)..."
   set +e
-  CLAUDE_CONFIG_DIR="$CLAUDE_USER_CONFIG_DIR" claude mcp add --transport stdio --scope "$scope" \
+  ( if [[ "$scope" == "project" ]]; then cd "$LOCAL_ROOT" || exit 1; fi
+    CLAUDE_CONFIG_DIR="$CLAUDE_USER_CONFIG_DIR" claude mcp add --transport stdio --scope "$scope" \
     "$mcp_name" \
     --env "SPECULAR_ROOT=$project_root" \
     -- \
     "$python_path" \
-    "$server_path"
+    "$server_path" )
   local rc=$?
   set -e
 
@@ -323,6 +333,12 @@ build_cfa_jar() {
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+LOCAL_ROOT="$PROJECT_ROOT"
+if [[ "$PROJECT_ROOT" == */specular_cli/_runtime ]]; then
+  LOCAL_ROOT="$(pwd -P)"
+  PROJECT_ROOT="$(python3 -I "$PROJECT_ROOT/src/specular/layout.py")"
+  print_status "Project for local agent configuration: $LOCAL_ROOT"
+fi
 source "$SCRIPT_DIR/copilot_mcp.sh"
 # Run the remaining setup from the trusted checkout rather than the caller's directory.
 cd "$PROJECT_ROOT"
@@ -374,55 +390,20 @@ if ! command_exists java; then
 fi
 print_success "Java found: $(java -version 2>&1 | head -n1)"
 
-if ! command_exists pip3; then
-  print_error "pip3 is required but not found"
+if ! command_exists mvn; then
+  print_error "Maven is required. Install Maven and run specular setup again."
   exit 1
 fi
-print_success "pip3 found"
 
-# ─── TLA+ JARs ──────────────────────────────────────────────────────────────
-
-mkdir -p "$PROJECT_ROOT/lib"
-
-print_status "Setting up TLA+ jars..."
-
-if [[ ! -f "$PROJECT_ROOT/lib/tla2tools.jar" ]]; then
-  TLA_TOOLS_URL="https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
-  print_status "Downloading tla2tools.jar..."
-  if command_exists wget; then
-    wget -O "$PROJECT_ROOT/lib/tla2tools.jar" "$TLA_TOOLS_URL"
-  elif command_exists curl; then
-    curl -L -o "$PROJECT_ROOT/lib/tla2tools.jar" "$TLA_TOOLS_URL"
-  else
-    print_error "Need wget or curl to download tla2tools.jar"
-    exit 1
-  fi
-  print_success "Downloaded tla2tools.jar"
-else
-  print_success "tla2tools.jar already exists"
-fi
-
-if [[ ! -f "$PROJECT_ROOT/lib/CommunityModules-deps.jar" ]]; then
-  COMMUNITY_MODULES_URL="https://github.com/tlaplus/CommunityModules/releases/download/202505152026/CommunityModules-deps.jar"
-  print_status "Downloading CommunityModules-deps.jar..."
-  if command_exists wget; then
-    wget -O "$PROJECT_ROOT/lib/CommunityModules-deps.jar" "$COMMUNITY_MODULES_URL"
-  elif command_exists curl; then
-    curl -L -o "$PROJECT_ROOT/lib/CommunityModules-deps.jar" "$COMMUNITY_MODULES_URL"
-  else
-    print_error "Need wget or curl to download CommunityModules-deps.jar"
-    exit 1
-  fi
-  print_success "Downloaded CommunityModules-deps.jar"
-else
-  print_success "CommunityModules-deps.jar already exists"
-fi
+print_status "Checking TLA+ jars..."
+python3 -I "$SCRIPT_DIR/setup_jars.py" "$PROJECT_ROOT/lib"
 
 _tlc_out="$(java -cp "$PROJECT_ROOT/lib/tla2tools.jar" tlc2.TLC -help 2>&1 || true)"
 if echo "$_tlc_out" | grep -q "TLA+"; then
   print_success "TLA+ tool invocation verified"
 else
-  print_warning "TLA+ verification command failed; check your Java/JAR setup"
+  print_error "TLA+ verification failed. Install JDK 21 and run specular setup again."
+  exit 1
 fi
 
 # ─── Python tool environments ────────────────────────────────────────────────
@@ -499,7 +480,7 @@ elif ask_yn "Install Specular for Claude Code?"; then
     done
   else
     setup_skills \
-      "$PROJECT_ROOT/.claude/skills" \
+      "$LOCAL_ROOT/.claude/skills" \
       "$SKILLS_SOURCE" \
       --shadow-root "$CLAUDE_USER_CONFIG_DIR/skills"
     warn_local_skills_scope
@@ -526,7 +507,7 @@ case "$codex_install" in
     if [[ "$scope" == "global" ]]; then
       setup_skills "$HOME/.agents/skills" "$SKILLS_SOURCE" --legacy-root "$HOME/.codex/skills"
     else
-      setup_skills "$PROJECT_ROOT/.agents/skills" "$SKILLS_SOURCE"
+      setup_skills "$LOCAL_ROOT/.agents/skills" "$SKILLS_SOURCE"
       warn_local_skills_scope
     fi
     for entry in "${MCP_SERVERS[@]}"; do
@@ -565,7 +546,7 @@ elif ask_yn "Install Specular for GitHub Copilot CLI?"; then
       --legacy-root "$HOME/.github/skills" \
       --shadow-root "$COPILOT_USER_CONFIG_DIR/skills"
   else
-    setup_skills "$PROJECT_ROOT/.github/skills" "$SKILLS_SOURCE"
+    setup_skills "$LOCAL_ROOT/.github/skills" "$SKILLS_SOURCE"
     warn_local_skills_scope
   fi
   setup_copilot_mcp_servers \
@@ -594,7 +575,7 @@ for agent in opencode pi agy; do
         else
           # Workspace skills take precedence over global ones, so no global
           # copy needs removing (unlike Claude Code's --shadow-root).
-          setup_skills "$PROJECT_ROOT/.agents/skills" "$SKILLS_SOURCE"
+          setup_skills "$LOCAL_ROOT/.agents/skills" "$SKILLS_SOURCE"
           warn_local_skills_scope
         fi
         for entry in "${MCP_SERVERS[@]}"; do

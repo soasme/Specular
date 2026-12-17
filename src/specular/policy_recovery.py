@@ -34,7 +34,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from specular import progress
+from specular import layout, progress
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import runs_sandboxed
 from specular.prompts import render
@@ -239,7 +239,7 @@ def compact_command(
     root: Path,
 ) -> list[str]:
     """Wrap an adapter command so it runs only after the session is compacted."""
-    tools = root / "tools" / "context_control"
+    tools = layout.runtime_root(root) / "tools" / "context_control"
     python = tools / ".venv" / "bin" / "python"
     return [
         sys.executable,

@@ -405,7 +405,7 @@ def test_idle_managed_job_does_not_spawn_ps(
 ) -> None:
     # Spawn the worker from the fixture too, so an installed TLC jar cannot
     # make it bypass the modified guard below.
-    for filename in ("__init__.py", "context_control.py", "tlc_tasks.py"):
+    for filename in ("__init__.py", "context_control.py", "layout.py", "tlc_tasks.py"):
         shutil.copy2(tasks.ROOT / "src/specular" / filename, runtime.root / "src/specular" / filename)
     monkeypatch.setattr(tasks, "__file__", str(runtime.root / "src/specular/tlc_tasks.py"))
     if portable:

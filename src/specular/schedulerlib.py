@@ -79,7 +79,7 @@ from pathlib import Path
 # not src/; add the package root as pipelinelib does.
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from specular import quota
+from specular import layout, quota
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.agent_config import AgentConfigError, load_agent_routing
 
@@ -436,7 +436,7 @@ class Scheduler:
         name = fields[0]
         github = fields[1] if len(fields) > 1 else ""
 
-        work_dir = SPECULAR_ROOT / "case-studies" / name
+        work_dir = layout.data_root(SPECULAR_ROOT) / "case-studies" / name
         (work_dir / "spec").mkdir(parents=True, exist_ok=True)
         (work_dir / "artifact").mkdir(parents=True, exist_ok=True)
 
@@ -531,7 +531,7 @@ class Scheduler:
             # truncates agent.log can read the previous attempt's API error and
             # misclassify a real failure as transient — costs at most the
             # remaining bounded backoffs.
-            agent_log = f"{SPECULAR_ROOT}/runs/{task_run_id}/{name}/.specular-output/agent.log"
+            agent_log = f"{layout.data_root(SPECULAR_ROOT)}/runs/{task_run_id}/{name}/.specular-output/agent.log"
             if os.path.isfile(agent_log) and _grep(agent_log, "API Error:"):
                 is_transient = True
 
@@ -670,7 +670,7 @@ class Scheduler:
                 return 1
 
         self.run_id = time.strftime("%Y%m%d_%H%M%S")
-        self.log_dir = f"{SPECULAR_ROOT}/logs/scheduler/{self.run_id}"
+        self.log_dir = f"{layout.data_root(SPECULAR_ROOT)}/logs/scheduler/{self.run_id}"
         Path(self.log_dir, "status").mkdir(parents=True, exist_ok=True)
 
         return self.main()

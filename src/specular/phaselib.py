@@ -40,7 +40,7 @@ if __package__ in (None, ""):
     sys.modules["specular.phaselib"] = sys.modules[__name__]
 import specular.progress as progress
 from specular import brief as modeling_brief
-from specular import output_contract, policy_recovery, quota, rename_check, resumelib, tlc_tasks
+from specular import layout, output_contract, policy_recovery, quota, rename_check, resumelib, tlc_tasks
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
@@ -651,7 +651,7 @@ class Workspace:
         """Canonical `case-studies/<name>` — the fallback root for canonical
         inputs when the run is isolated (the legacy flow reached these via the
         single-target cd)."""
-        return SPECULAR_ROOT / "case-studies" / name
+        return layout.data_root(SPECULAR_ROOT) / "case-studies" / name
 
     @staticmethod
     def _repo_under(artifact_dir: Path) -> str:
@@ -1986,7 +1986,7 @@ class Phase:
             env.pop(key, None)
         env["SPECULAR_PHASE"] = self.key
         env["SPECULAR_WORK_DIR"] = str(ws.work_dir(name))
-        env["SPECULAR_ROOT"] = str(SPECULAR_ROOT)
+        env["SPECULAR_ROOT"] = str(layout.runtime_root(SPECULAR_ROOT))
         if repo_dir:
             env["SPECULAR_TARGET_REPO_DIR"] = repo_dir
         if ws.uses_private_source():

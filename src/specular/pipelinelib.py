@@ -47,6 +47,7 @@ from specular import (
     ci_verdict,
     confirm_first,
     delegation,
+    layout,
     notes,
     output_contract,
     rename_check,
@@ -1627,7 +1628,7 @@ class Pipeline:
         self._run_lock_fd = None
 
     def run_storage_root(self) -> Path:
-        return SPECULAR_ROOT / "runs"
+        return layout.data_root(SPECULAR_ROOT) / "runs"
 
     def _ci_initialization_complete(self) -> bool:
         """Standalone initialization finishes with a valid verdict for this run."""
@@ -2200,7 +2201,7 @@ class Pipeline:
                 # .prompt-extra.md left by a previous invocation.
                 fallback = work_dir / ".prompt-extra.md"
                 if not fallback.is_file():
-                    fallback = SPECULAR_ROOT / "case-studies" / name / ".prompt-extra.md"
+                    fallback = layout.data_root(SPECULAR_ROOT) / "case-studies" / name / ".prompt-extra.md"
                 text = ci_init.fallback_guidance(self.run_dir, fallback)
             text, self._ci_init_inputs = ci_init.stage_inputs(self.run_dir, text)
             log(f"CI initialization guidance: {self._ci_init_inputs / 'effective-guidance.md'}")
@@ -4462,7 +4463,7 @@ class Pipeline:
             if not self.run_dir:
                 # string concat like the bash — a pathlib join would let an absolute
                 # name discard the case-studies prefix and cd anywhere
-                case_dir = Path(f"{SPECULAR_ROOT}/case-studies/{names[0]}")
+                case_dir = Path(f"{layout.data_root(SPECULAR_ROOT)}/case-studies/{names[0]}")
                 if case_dir.is_dir():
                     os.chdir(case_dir)
                     os.environ["PWD"] = str(case_dir)  # bash cd exports the new $PWD

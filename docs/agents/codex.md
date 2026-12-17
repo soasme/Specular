@@ -6,7 +6,10 @@ Codex (`--agent=codex`) can also run models from other providers through Codex c
 
 Install the [Codex CLI](https://github.com/openai/codex) and log in with it. Specular uses the login and configuration in `CODEX_HOME` (`~/.codex` by default).
 
-For Codex, `specular setup` offers two ways to install. Answering `y` installs the skills, globally into `~/.agents/skills` or into `.agents/skills` in the Specular checkout, and registers the MCP servers with `codex mcp add`. Answering `plugin` installs everything as one Codex plugin, `specular-codex@specular`, which is easier to update and remove. Codex installs plugins for its whole configuration rather than for one project, so setup asks before making that change. To update the plugin, rerun `specular setup` and choose `plugin` again.
+For Codex, `specular setup` offers two options:
+
+- `y` installs skills in `~/.agents/skills` globally or `.agents/skills` in the [selected project](README.md). Both options register MCP servers with `codex mcp add`.
+- `plugin` installs `specular-codex@specular` for the entire profile. Setup asks before it changes the profile. To update the plugin, run setup and select `plugin` again.
 
 ## Models and accounts
 

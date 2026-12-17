@@ -35,7 +35,7 @@ Browse the [case-study archive](https://github.com/specular-org/specular-case-st
 ## Prerequisites
 
 - Python 3.10+ with pip
-- [uv](https://docs.astral.sh/uv/)
+- Git and Bash
 - Java 21+ with Maven
 - GitHub CLI `gh`
 - A [supported coding agent](./docs/agents/README.md) (Claude Code, Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi, or Antigravity CLI `agy`). Specular uses coding agents to read code, infer invariants, and reason about counterexamples. Please contribute [adapters](./scripts/launch/adapters) for new agents.
@@ -55,11 +55,20 @@ We have also tested Cursor CLI and GitHub Copilot CLI. Other strong coding agent
 
 ## Setup
 
+The distribution name is **`specular-cli`**. The PyPI package named `specular` is a different project.
+Until the first release, install from a checkout or a [verified wheel](docs/Packaging.md).
+
 ```bash
 git clone https://github.com/specular-org/Specular.git && cd Specular
-uv tool install -e .   # installs the `specular` command
-specular setup          # installs the agent skills and MCP tools, builds the bundled tools
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+specular setup
 ```
+
+After installation, the CLI no longer needs the checkout. Setup downloads and builds tools under
+`~/.specular/`. It asks before it configures an agent. For project-local skills, run setup from that project.
+See [installation and upgrades](docs/Usage.md#install) for pipx, uv, and editable installs.
 
 <details>
 <summary>Manual Setup</summary>

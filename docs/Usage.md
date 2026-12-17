@@ -14,12 +14,12 @@
 
 | Dependency | Used for |
 |---|---|
-| [uv](https://docs.astral.sh/uv/) | Installing the `specular` command |
+| [uv](https://docs.astral.sh/uv/) or pipx (optional) | Installing the CLI in a separate environment |
 | Python 3.10+ with `pip` and `venv` | CLI, launchers, MCP tool environments |
 | JDK 21+ and Maven | TLC, SANY, and building the CFA tool |
 | Git and Bash | Source/history analysis, worktrees, and launch scripts |
 | Standard POSIX utilities (`tee`, `tail`, `du`, and others) | Logging and process coordination |
-| `curl` or `wget` | Downloading TLA+ JARs during setup |
+| Node.js and `npx` (optional) | Codex token and cost reports via `ccusage` |
 | GitHub CLI (`gh`) | Issue and repository research |
 | Claude Code, Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi, or Antigravity CLI | Agent execution |
 | Target language toolchain and test dependencies | Harness generation and bug reproduction |
@@ -34,16 +34,39 @@ Model checking can take a lot of memory and disk; see [TLC Resources](#tlc-resou
 
 ### Install
 
+Use **`specular-cli`**, not the unrelated PyPI package `specular`.
+Before the first release, install from the project directory:
+
 ```bash
 git clone https://github.com/specular-org/Specular.git
 cd Specular
-uv tool install -e .
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+specular --version
 specular setup
 ```
 
-Keep `-e` (editable): the `specular` command runs scripts inside the checkout.
+You can also use `pipx install .` or `uv tool install .`. After publication, replace the final `.` with `specular-cli`.
+For example, use `python -m pip install specular-cli` in a virtual environment.
+Installation does not run setup, download Java tools, or change agent profiles.
 
-Setup downloads the TLA+ JARs, builds the CFA tool, creates the MCP tool environments, installs Specular's skills into each supported agent CLI it finds on `PATH` and, for most agents, registers its MCP servers; each [agent's page](agents/README.md) says where and how. It skips agent CLIs that are not installed, and asks whether to install skills globally or per project when that choice applies. It is safe to rerun after updating the checkout. Check the install with `specular --help`.
+Setup verifies the TLA+ downloads, builds the analyzer, and creates five Python tool environments.
+It asks which [agents](agents/README.md) to configure. For local skills, start setup in the trusted project directory.
+Check the displayed path before you accept. Some agents register MCP servers for the whole profile even with local skills.
+Copilot context compaction needs Python 3.11 or later.
+
+For development, use `python -m pip install -e .` or `uv tool install -e .`.
+Editable installs and the `./specular` launcher use the checkout for tools, local skills, and output.
+Keep the checkout in place. If you used an earlier editable install, remove that tool environment before you switch.
+Use `uv tool list` or `python -m pip show specular` to identify it first.
+
+After publication, use `python -m pip install --upgrade specular-cli` to upgrade a pip install.
+Then run `specular setup` again. If an agent reports an existing server, check that the server uses the new tool path.
+To remove the CLI, use `python -m pip uninstall specular-cli`.
+The uninstaller leaves run data, tools, agent configuration, and skill links in place.
+Remove obsolete registrations and links in the agent before you remove its tool directory.
+Keep `~/.specular/runs` and your CI directories if you need the results.
 
 ### Optional sandbox dependencies
 
@@ -279,7 +302,8 @@ When a provider policy interrupts an agent, Specular recovers up to `--policy-re
 
 ## Output Structure
 
-Runs are isolated by default under:
+For a regular install, the paths below start at `~/.specular/`. For an editable install, they start at the checkout.
+The same rule applies to `logs/` and `case-studies/`. An explicit CI directory stays at the path you specify.
 
 ```text
 runs/<run-id>/

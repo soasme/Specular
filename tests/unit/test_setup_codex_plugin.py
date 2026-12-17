@@ -178,7 +178,7 @@ class TestCodexPluginSkillContract(unittest.TestCase):
             (REPO_ROOT / "pyproject.toml").read_text(),
         )
         lock_version = extract_version(
-            r'^\[\[package\]\]\nname = "specular"\nversion = "([^"]+)"$',
+            r'^\[\[package\]\]\nname = "specular-cli"\nversion = "([^"]+)"$',
             (REPO_ROOT / "uv.lock").read_text(),
         )
 

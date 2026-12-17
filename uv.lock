@@ -1124,7 +1124,7 @@ wheels = [
 ]
 
 [[package]]
-name = "specular"
+name = "specular-cli"
 version = "1.6.0"
 source = { editable = "." }
 

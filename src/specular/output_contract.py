@@ -164,10 +164,10 @@ def sany_tools() -> tuple[str, list[Path]]:
             break
     else:
         searched = " and ".join(str(root / "lib") for root in roots)
-        raise SanyUnavailable(f"tla2tools.jar not found in {searched} (scripts/infra/setup.sh installs it)")
+        raise SanyUnavailable(f"tla2tools.jar not found in {searched}. Run specular setup to install it")
     java = shutil.which("java")
     if java is None:
-        raise SanyUnavailable("java was not found on PATH")
+        raise SanyUnavailable("java was not found on PATH. Install JDK 21 or later")
     return java, jars
 
 

@@ -4,10 +4,27 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from specular import layout  # noqa: E402
+from specular import layout, registrations  # noqa: E402
 from specular.runtime import ROOT, setup  # noqa: E402
 
 if __name__ == "__main__":
     action = sys.argv[1]
     project = Path(sys.argv[2]) if layout.installed(ROOT) else ROOT
+    if action in {"registration", "skills"}:
+        try:
+            if action == "skills":
+                registrations.remember(ROOT, Path(sys.argv[3]))
+                if "--shadow-root" in sys.argv:
+                    shadow = Path(sys.argv[sys.argv.index("--shadow-root") + 1])
+                    registrations.receipt(ROOT, shadow).unlink(missing_ok=True)
+                sys.exit(0)
+            agent = sys.argv[3]
+            status = registrations.reuse(ROOT, project, agent, sys.argv[4])
+            # Copilot can also read servers from other configuration sources.
+            if agent != "copilot":
+                registrations.remember(ROOT, registrations.locations(project)[agent])
+            sys.exit(status)
+        except (OSError, ValueError, EOFError) as exc:
+            print(f"Cannot configure {sys.argv[3]}: {exc}", file=sys.stderr)
+            sys.exit(3)
     sys.exit(setup(action, project))

@@ -6,6 +6,8 @@ import hashlib
 import importlib
 import json
 import os
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +123,70 @@ def matches(entry: object, root: Path, name: str) -> bool:
         and isinstance(env, dict)
         and env.get("SPECULAR_ROOT") == str(root)
     )
+
+
+def replace(path: Path, original: bytes, replacement: bytes) -> None:
+    if path.is_symlink() or path.read_bytes() != original:
+        raise ValueError("Configuration changed during setup")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temp = Path(output.name)
+        try:
+            output.write(replacement)
+            output.flush()
+            os.fchmod(output.fileno(), path.stat().st_mode & 0o777)
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def reuse(root: Path, project: Path, agent: str, name: str) -> int:
+    """0: use the native add command, 10: already handled, 3: preserve a conflict."""
+    path = locations(project)[agent]
+    current = layout.runtime_root(root)
+    raw, data, servers = read(path)
+    if name not in servers:
+        return 0
+    entry = servers[name]
+    if matches(entry, current, name):
+        print(f"{agent}: {name} is already configured.")
+        return 10
+    old = next((p for p in layout.previous_runtimes(root) if matches(entry, p, name)), None)
+    if old is None:
+        raise ValueError(f"{path} has a different '{name}' entry. Resolve the conflict manually.")
+    print(f"{agent}: {name} uses {old}.\nNew location: {current}")
+    if not (sys.stdin.isatty() and sys.stdout.isatty()) or input("Update this server? [y/N] ").lower().strip() not in {
+        "y",
+        "yes",
+    }:
+        raise ValueError("The server was not changed. Run 'specular setup' interactively to update it.")
+    wanted = expected(current, name)
+    entry["command"] = wanted["command"]
+    entry["args"] = wanted["args"]
+    entry["env"]["SPECULAR_ROOT"] = str(current)
+    if path.suffix == ".toml":
+        # Preserve comments, formatting and all unrelated entries. Reject any
+        # TOML syntax that cannot be edited and round-tripped unambiguously.
+        lines = raw.decode().splitlines(keepends=True)
+        active = False
+        for index, line in enumerate(lines):
+            if line.lstrip().startswith("["):
+                active = line.strip() in {f"[mcp_servers.{name}]", f"[mcp_servers.{name}.env]"}
+            elif active and line.partition("=")[0].strip() in {"command", "args", "SPECULAR_ROOT"}:
+                lines[index] = line.replace(str(old), str(current))
+        replacement = "".join(lines).encode()
+    else:
+        replacement = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    if parse(path, replacement) != data:
+        raise ValueError(f"Cannot safely update {path}. Update the entry manually.")
+    replace(path, raw, replacement)
+    try:
+        if not matches(read(path)[2].get(name), current, name):
+            raise ValueError("Registration verification failed")
+    except BaseException:
+        replace(path, replacement, raw)
+        raise
+    print(f"Updated {agent}: {name}.")
+    return 10
 
 
 def diagnose(root: Path, project: Path) -> bool:

@@ -227,6 +227,9 @@ setup_copilot_mcp_servers() {
 
   for entry in "$@"; do
     IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+    if declare -F needs_registration >/dev/null; then
+      needs_registration copilot "$mcp_name" || continue
+    fi
     setup_copilot_mcp_server \
       "$config_dir" \
       "$project_root" \

@@ -7,7 +7,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -113,6 +113,53 @@ def test_leases_are_shared_and_inherited(tmp_path: Path) -> None:
     with runtime.lease(tmp_path, exclusive=True), pytest.raises(ValueError, match="in use"), runtime.lease(tmp_path):
         pytest.fail("launch during setup")
     assert not inherited_run_lock_fds()
+
+
+@pytest.mark.parametrize("agent", ["claude", "project", "cursor", "kiro", "agy", "copilot", "codex"])
+def test_registration_repair_preserves_custom_entries(
+    tmp_path: Path, agent: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("CLAUDE_ALIAS", "COPILOT_HOME", "CODEX_HOME", "SPECULAR_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "specular_cli/_runtime"
+    (root / "src").mkdir(parents=True)
+    current = layout.runtime_root(root)
+    old = current.with_name("1.6.0-" + current.name)
+    old.mkdir(parents=True)
+    (old / "src").symlink_to(root / "src")
+    name = "tracedebugger"
+    path = registrations.locations(tmp_path)[agent]
+    path.parent.mkdir(exist_ok=True, parents=True)
+    assert registrations.reuse(root, tmp_path, agent, name) == 0
+    entry = registrations.expected(old, name)
+    entry["env"]["CUSTOM"] = "keep"
+    if agent == "codex":
+        path.write_text(
+            f'[mcp_servers.{name}]\ncommand = "{entry["command"]}"\nargs = {json.dumps(entry["args"])}\n'
+            f'[mcp_servers.{name}.env]\nSPECULAR_ROOT = "{old}"\nCUSTOM = "keep"\n'
+        )
+    else:
+        path.write_text(json.dumps({"mcpServers": {name: entry}, "other": True}))
+    original = path.read_bytes()
+    assert registrations.diagnose(root, tmp_path)
+    with patch.object(sys.stdin, "isatty", return_value=False), pytest.raises(ValueError, match="interactively"):
+        registrations.reuse(root, tmp_path, agent, name)
+    assert path.read_bytes() == original
+    with (
+        patch.object(sys.stdin, "isatty", return_value=True),
+        patch.object(sys.stdout, "isatty", return_value=True),
+        patch("builtins.input", Mock(return_value="y")),
+    ):
+        assert registrations.reuse(root, tmp_path, agent, name) == 10
+    assert registrations.read(path)[2][name]["env"]["CUSTOM"] == "keep"
+    assert registrations.reuse(root, tmp_path, agent, name) == 10
+    assert not registrations.diagnose(root, tmp_path)
+    custom = path.read_bytes().replace(b"/bin/python", b"/bin/custom")
+    path.write_bytes(custom)
+    with pytest.raises(ValueError, match="conflict"):
+        registrations.reuse(root, tmp_path, agent, name)
+    assert path.read_bytes() == custom
 
 
 def test_only_selected_integrations_must_exist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

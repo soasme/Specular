@@ -161,6 +161,8 @@ setup_skills() {
   print_status "Installing Specular skills into $target_dir..."
   # Isolated mode keeps the caller's CWD and PYTHONPATH from shadowing trusted setup code.
   if python3 -I "$PROJECT_ROOT/src/specular/skill_install.py" "${install_args[@]}"; then
+    python3 -I -B "$SCRIPT_DIR/runtime_setup.py" skills "$LOCAL_ROOT" "$target_dir" "$@" ||
+      print_warning "Could not record the skills for setup --check."
     print_success "Skills configured in $target_dir"
   else
     SKILL_SETUP_INCOMPLETE=true
@@ -172,6 +174,18 @@ warn_local_skills_scope() {
   print_status "Local skills are discoverable only when the agent starts in $LOCAL_ROOT or one of its subdirectories."
 }
 
+# Return success only when the native CLI needs to add a new entry.
+needs_registration() {
+  local rc=0
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" registration "$LOCAL_ROOT" "$1" "$2" || rc=$?
+  if [[ "$rc" == 3 ]]; then
+    print_warning "Incomplete registration: $1 $2"
+  elif [[ "$rc" != 0 && "$rc" != 10 ]]; then
+    print_warning "Cannot inspect $1 $2. No changes made."
+  fi
+  [[ "$rc" == 0 ]]
+}
+
 setup_claude_mcp() {
   local project_root="$1"
   local mcp_name="$2"
@@ -179,6 +193,9 @@ setup_claude_mcp() {
   local server_path="$4"
   local scope="$5"
 
+  local profile=claude
+  if [[ "$scope" == project ]]; then profile=project; fi
+  needs_registration "$profile" "$mcp_name" || return 0
   print_status "Configuring $mcp_name MCP for Claude Code (scope: $scope)..."
   set +e
   ( if [[ "$scope" == "project" ]]; then cd "$LOCAL_ROOT" || exit 1; fi
@@ -205,6 +222,7 @@ setup_codex_mcp() {
   local python_path="$3"
   local server_path="$4"
 
+  needs_registration codex "$mcp_name" || return 0
   print_status "Configuring $mcp_name MCP for Codex..."
   set +e
   codex mcp add "$mcp_name" \
@@ -228,6 +246,7 @@ setup_agy_mcp() {
   local python_path="$3"
   local server_path="$4"
 
+  needs_registration agy "$mcp_name" || return 0
   print_status "Configuring $mcp_name MCP for Antigravity CLI (agy)..."
   set +e
   agy mcp add \
@@ -268,6 +287,7 @@ setup_kiro_mcp() {
   local python_path="$3"
   local server_path="$4"
 
+  needs_registration kiro "$mcp_name" || return 0
   print_status "Configuring $mcp_name MCP for Kiro CLI..."
   set +e
   # No --force: an existing server of this name may belong to another checkout.
@@ -528,6 +548,7 @@ if command_exists cursor-agent && ask_yn "Install Specular skills and MCP server
   setup_skills "$HOME/.cursor/skills" "$SKILLS_SOURCE"
   for entry in "${MCP_SERVERS[@]}"; do
     IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+    needs_registration cursor "$mcp_name" || continue
     set +e
     cursor_output="$(python3 -I "$SCRIPT_DIR/setup_cursor_mcp.py" \
       "$HOME/.cursor/mcp.json" "$mcp_name" "$PROJECT_ROOT" "$mcp_python" "$mcp_server" 2>&1)"

@@ -45,21 +45,34 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 SKILL_SETUP_INCOMPLETE=false
+agent_warning=false
+configured=()
+incomplete=()
 
 print_status() {
-  echo -e "${BLUE}[INFO]${NC} $1"
+  printf '%b[INFO]%b %s\n' "$BLUE" "$NC" "$1"
 }
 
 print_success() {
-  echo -e "${GREEN}[SUCCESS]${NC} $1"
+  printf '%b[SUCCESS]%b %s\n' "$GREEN" "$NC" "$1"
 }
 
 print_warning() {
-  echo -e "${YELLOW}[WARNING]${NC} $1"
+  agent_warning=true
+  printf '%b[WARNING]%b %s\n' "$YELLOW" "$NC" "$1"
 }
 
 print_error() {
-  echo -e "${RED}[ERROR]${NC} $1"
+  printf '%b[ERROR]%b %s\n' "$RED" "$NC" "$1"
+}
+
+record_agent() {
+  if [[ "$agent_warning" == true ]]; then
+    incomplete+=("$1")
+  else
+    configured+=("$1")
+  fi
+  agent_warning=false
 }
 
 command_exists() {
@@ -151,7 +164,7 @@ setup_skills() {
 }
 
 warn_local_skills_scope() {
-  print_warning "Local skills are discoverable only when the agent starts in $LOCAL_ROOT or one of its subdirectories."
+  print_status "Local skills are discoverable only when the agent starts in $LOCAL_ROOT or one of its subdirectories."
 }
 
 setup_claude_mcp() {
@@ -334,6 +347,7 @@ build_cfa_jar() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LOCAL_ROOT="$PROJECT_ROOT"
+RUNS_DIR="$PROJECT_ROOT/runs"
 layout=""
 source "$SCRIPT_DIR/copilot_mcp.sh"
 
@@ -351,6 +365,7 @@ python3 -I -B "$SCRIPT_DIR/setup_prereqs.py"
 
 if [[ "$PROJECT_ROOT" == */specular_cli/_runtime ]]; then
   LOCAL_ROOT="$(pwd -P)"
+  RUNS_DIR="$HOME/.specular/runs"
   layout="$PROJECT_ROOT/src/specular/layout.py"
   PROJECT_ROOT="$(python3 -I -B "$layout" --path)"
 fi
@@ -487,7 +502,7 @@ MCP_SERVERS=(
 )
 
 # --- Claude Code ---
-echo -e "${BLUE}[1/3] Claude Code${NC}"
+print_status "Claude Code"
 if ! command_exists claude; then
   print_status "Claude Code CLI not found on PATH; skipping."
 elif ask_yn "Install Specular for Claude Code?"; then
@@ -509,13 +524,14 @@ elif ask_yn "Install Specular for Claude Code?"; then
       setup_claude_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server" "project"
     done
   fi
+  record_agent claude-code
 else
   print_status "Skipped Claude Code."
 fi
 echo ""
 
 # --- Codex ---
-echo -e "${BLUE}[2/3] Codex${NC}"
+print_status "Codex"
 if command_exists codex; then
   codex_install="$(ask_codex_install)"
 else
@@ -534,11 +550,13 @@ case "$codex_install" in
       IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
       setup_codex_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
     done
+    record_agent codex
     ;;
   plugin)
-    print_warning "Codex does not currently support project-scoped plugin installation."
+    print_status "Codex does not currently support project-scoped plugin installation."
     if ask_yn "Continue with profile-wide Codex plugin installation?"; then
       setup_codex_plugin "$PROJECT_ROOT" "$CODEX_PLUGIN_ROOT"
+      record_agent codex
     else
       print_status "Skipped Codex plugin installation."
       print_status "For project-local skills, rerun specular setup, choose 'y', then choose 'local'."
@@ -554,7 +572,7 @@ esac
 echo ""
 
 # --- Copilot CLI ---
-echo -e "${BLUE}[3/3] GitHub Copilot CLI${NC}"
+print_status "GitHub Copilot CLI"
 if ! command_exists copilot; then
   print_status "GitHub Copilot CLI not found on PATH; skipping."
 elif ask_yn "Install Specular for GitHub Copilot CLI?"; then
@@ -573,12 +591,11 @@ elif ask_yn "Install Specular for GitHub Copilot CLI?"; then
     "$COPILOT_USER_CONFIG_DIR" \
     "$PROJECT_ROOT" \
     "${MCP_SERVERS[@]}"
+  record_agent copilot-cli
 else
   print_status "Skipped Copilot CLI."
 fi
 echo ""
-
-# ─── Done ────────────────────────────────────────────────────────────────────
 
 for agent in opencode pi agy; do
   if command_exists "$agent" && ask_yn "Install Specular skills for $agent?"; then
@@ -604,6 +621,7 @@ for agent in opencode pi agy; do
         done
         ;;
     esac
+    record_agent "$agent"
   fi
 done
 # Pipeline prompts give Cursor the skill paths in this checkout. Installing the
@@ -625,6 +643,7 @@ if command_exists cursor-agent && ask_yn "Install Specular skills and MCP server
       print_warning "$cursor_output"
     fi
   done
+  record_agent cursor-cli
 fi
 # Pipeline prompts give Kiro CLI the skill paths in this checkout. Installing the
 # skills also serves interactive use. Kiro reads global skills from ~/.kiro/skills.
@@ -634,6 +653,7 @@ if command_exists kiro-cli && ask_yn "Install Specular skills and MCP servers fo
     IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
     setup_kiro_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
   done
+  record_agent kiro-cli
 fi
 print_status "CI context tools are registered automatically for incremental runs."
 print_status "TLC task tools are registered automatically for Specular runs."
@@ -641,17 +661,23 @@ if command_exists copilot && ! "$PROJECT_ROOT/tools/context_control/.venv/bin/py
   print_warning "Copilot context compaction needs Python 3.11+; other CI functionality remains available."
 fi
 
-if [[ "$SKILL_SETUP_INCOMPLETE" == true ]]; then
-  print_warning "Setup completed with an incomplete Specular skill installation."
-  setup_rc=1
+echo
+if (( ${#incomplete[@]} )) || [[ "$agent_warning" == true ]]; then
+  print_warning "Setup completed with warnings."
 else
   print_success "Setup completed."
-  setup_rc=0
 fi
-print_status "Trace debugger Python: $TRACE_DEBUGGER_PYTHON"
-print_status "Trace debugger server: $TRACE_DEBUGGER_SERVER"
-print_status "Spec analyzer Python: $SPEC_ANALYZER_PYTHON"
-print_status "Spec analyzer server: $SPEC_ANALYZER_SERVER"
-print_status "Invariant checking tool Python: $INV_CHECKING_TOOL_PYTHON"
-print_status "Invariant checking tool server: $INV_CHECKING_TOOL_SERVER"
-exit "$setup_rc"
+echo "Installed: TLA+ tools, analyzer, trace debugger, invariant checker, CI and TLC tools."
+printf 'Tools: %s\nRuns: %s\n' "$PROJECT_ROOT" "$RUNS_DIR"
+if (( ${#incomplete[@]} )); then
+  printf 'Incomplete agent configuration: %s\n' "${incomplete[*]}"
+  echo "Correct the problems above and run specular setup again."
+fi
+if (( ${#configured[@]} )); then
+  printf 'Configured agents: %s\n' "${configured[*]}"
+  echo "After you sign in, run this command from a trusted project directory:"
+  printf '  specular run --agent=%s --artifact=.\n' "${configured[0]}"
+elif (( ! ${#incomplete[@]} )); then
+  echo "No agents configured. Install a supported agent CLI or select one when you run specular setup again."
+fi
+if [[ "$SKILL_SETUP_INCOMPLETE" == true ]]; then exit 1; fi

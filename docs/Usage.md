@@ -55,7 +55,8 @@ Setup checks the prerequisites and shows the tool directory, local project direc
 In a terminal, press Enter to cancel without changes. Enter `y` to continue.
 If a script supplies answers through standard input, the first answer still applies to the first agent.
 
-Setup verifies the TLA+ downloads, builds the analyzer, and creates five Python tool environments.
+On the first install, setup downloads two TLA+ JARs, builds the analyzer, and creates five Python tool environments.
+It tests the JARs together on a small model. It reuses compatible tools on later runs.
 It asks which [agents](agents/README.md) to configure. For local skills, start setup in the trusted project directory.
 Some agents register MCP servers for the whole profile even with local skills.
 The summary lists configured agents and incomplete integrations. It does not check your agent login.
@@ -67,8 +68,51 @@ Editable installs and the `./specular` launcher use the checkout for tools, loca
 Keep the checkout in place. If you used an earlier editable install, remove that tool environment before you switch.
 Use `uv tool list` or `python -m pip show specular` to identify it first.
 
-After publication, use `python -m pip install --upgrade specular-cli` to upgrade a pip install.
-Then run `specular setup` again. If an agent reports an existing server, check that the server uses the new tool path.
+### Tool and data directories
+
+The installed CLI stores runs, logs, case studies, and tools under `~/.specular`.
+The tool directory is `runtime/<install-id>`. The installation path determines the ID, not the CLI version.
+Two separate installations have separate tools. An upgrade in the same location reuses the directory.
+The checkout launcher and editable installs use the same checks but keep their files in the checkout.
+
+To change the installed CLI's data directory, set `SPECULAR_HOME` to an absolute path before setup.
+
+```bash
+export SPECULAR_HOME="/mnt/data/my-specular"
+specular setup
+```
+
+Use the same setting for future commands. Changing it does not move existing files.
+It does not change agent profiles, credentials, sandbox settings, or an explicit run or CI directory.
+
+### Upgrades and repairs
+
+Finish active runs before you change the CLI installation.
+After publication, use `pipx upgrade specular-cli`, `uv tool upgrade specular-cli`, or `python -m pip install --upgrade specular-cli` with the original installer.
+
+| Command | What it does |
+|---|---|
+| `specular setup --check` | Tests the tools and checks known agent settings without installing or changing them. |
+| `specular setup --tools-only` | Installs or repairs tools without questions. It does not change agent profiles or skills. |
+| `specular setup` | Checks and repairs the tools. It also lets you select agents and update their configuration. |
+
+Run the check from the project where you installed local skills.
+Exit status `1` indicates a tool problem. Status `3` indicates an integration problem, such as a stale server path.
+The check does not contact an AI provider or verify agent logins.
+If you used a version-specific tool directory, run regular setup to update old server paths.
+Setup keeps old directories. Check all agent profiles before you remove any old tools.
+
+Before a run, Specular checks the selected agents and the tools that the requested phases need.
+For example, code analysis alone does not require TLC. A full run does.
+If tools need repair, an interactive run asks for permission. If you agree, it repairs the tools and continues.
+In CI or with redirected input, the command stops before the agent starts. Run `specular setup --tools-only` and retry.
+If a run uses the tools, wait for it to finish before you start setup.
+
+The CLI version alone does not prevent a resume. The saved run and agent session must still be compatible.
+Tool repair does not rewrite saved runs or convert old session formats.
+
+### Removal
+
 To remove the CLI, use `python -m pip uninstall specular-cli`.
 The uninstaller leaves run data, tools, agent configuration, and skill links in place.
 Remove obsolete registrations and links in the agent before you remove its tool directory.
@@ -308,7 +352,7 @@ When a provider policy interrupts an agent, Specular recovers up to `--policy-re
 
 ## Output Structure
 
-For a regular install, the paths below start at `~/.specular/`. For an editable install, they start at the checkout.
+For a regular install, the paths below start at `SPECULAR_HOME` (default: `~/.specular/`). For an editable install, they start at the checkout.
 The same rule applies to `logs/` and `case-studies/`. An explicit CI directory stays at the path you specify.
 
 ```text

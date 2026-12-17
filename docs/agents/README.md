@@ -27,8 +27,10 @@ The sections below describe what is the same for every agent. Each agent's page 
 `specular setup` detects agent CLIs on your `PATH` and asks which ones to configure.
 For local skills, the project is the directory where you start setup. An editable install uses the Specular checkout instead.
 Setup registers three MCP servers for each selected agent except OpenCode and Pi.
-Codex and Antigravity CLI replace servers with the same name. Other agents report a conflict.
-After an upgrade, run `specular setup` again and check the server paths.
+Setup reuses matching server entries. If it recognizes an old tool path for this installation, it asks before updating the entry.
+If a different server uses the same name, setup leaves it in place and reports the conflict.
+After an upgrade, run `specular setup --check` from the project directory. Use `specular setup` to repair agent settings.
+For the Codex plugin, select `plugin` again to refresh the bundled skills.
 
 ## Models and accounts
 

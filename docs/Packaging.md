@@ -27,7 +27,8 @@ Review new files, executable permissions, licenses, and the contents of the Lite
 Do not ship development environments, credentials, study data, or generated tool binaries.
 
 The smoke test uses a temporary home and project. It does not call an AI provider.
-The setup test needs network access. It runs setup twice, starts five MCP servers, and checks a two-state model.
+The setup test needs network access. It checks a missing runtime, repeat setup, read-only diagnostics, and tool reuse.
+It also starts five MCP servers and checks a two-state model.
 For a real agent check, use an approved test account and a small trusted project.
 Check the response, the usage report, and the run directory. Do not put login files in CI.
 
@@ -60,6 +61,18 @@ The release maintainer handles production PyPI separately.
 9. Give the release maintainer the workflow link, tag, commit, and SHA-256 hashes.
    For production, use the verified wheel and source archive from that run. Do not rebuild them.
 
-If a download checksum changes, stop. Review the upstream release before you change the expected hash.
+### Tool compatibility
+
+Keep tool requirements and JAR release tags in the shared runtime code and tool requirement files.
+A CLI version change alone must not force a tool rebuild.
+Change the runtime compatibility version only when checks for individual components cannot detect an incompatible change.
+Test an existing checkout without setup metadata, an installed upgrade, and a downgrade.
+
+Setup downloads JARs from specific upstream releases over HTTPS. It checks the archive contents and runs a small model.
+These checks test compatibility. They do not authenticate a download against a pinned checksum.
+The local hashes detect changes after setup. They are separate from the distribution hashes in the release checklist.
+
+### Rollback
+
 If a published version is defective, yank that version, notify users, and publish a new version.
 For a rollback, install the last known good version and run setup again. Never replace a published file.

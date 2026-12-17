@@ -6,17 +6,18 @@ Use Linux, macOS, or WSL2. Install Python 3.10 or later, Bash, Git, JDK 21, Mave
 [supported agent CLI](https://github.com/specular-org/Specular/tree/main/docs/agents).
 Sign in to the agent.
 
-In a virtual environment, run:
+To use Specular across projects, install it with pipx:
 
 ```sh
-python -m pip install specular-cli
+pipx install specular-cli
 specular --version
 specular setup
 specular run --artifact=/absolute/path/to/project my-project
 ```
 
+Alternatively, run `python -m pip install specular-cli` in a virtual environment.
 The package name is **specular-cli**. The PyPI project named **specular** is unrelated.
-Setup downloads tools, builds the analyzer, and asks before it configures an agent.
+In a terminal, setup asks before it downloads tools and builds the analyzer. You choose which agents to configure.
 Specular stores runs and tools in `~/.specular`. After an upgrade, run `specular setup` again.
 
 Use a trusted project. Agents can execute commands and send code to their provider.

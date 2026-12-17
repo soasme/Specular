@@ -59,16 +59,15 @@ The distribution name is **`specular-cli`**. The PyPI package named `specular` i
 Until the first release, install from a checkout or a [verified wheel](docs/Packaging.md).
 
 ```bash
-git clone https://github.com/specular-org/Specular.git && cd Specular
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install .
+git clone https://github.com/specular-org/Specular.git
+pipx install ./Specular
 specular setup
 ```
 
-After installation, the CLI no longer needs the checkout. Setup downloads and builds tools under
-`~/.specular/`. It asks before it configures an agent. For project-local skills, run setup from that project.
-See [installation and upgrades](docs/Usage.md#install) for pipx, uv, and editable installs.
+The CLI no longer needs the checkout. If your shell cannot find `specular`, run `pipx ensurepath` and open a new terminal.
+In a terminal, setup asks before it downloads and builds tools under `~/.specular/`.
+For project-local skills, run setup from the project directory.
+See [installation and upgrades](docs/Usage.md#install) for pip, uv, and editable installs.
 
 <details>
 <summary>Manual Setup</summary>

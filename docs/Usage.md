@@ -51,9 +51,15 @@ You can also use `pipx install .` or `uv tool install .`. After publication, rep
 For example, use `python -m pip install specular-cli` in a virtual environment.
 Installation does not run setup, download Java tools, or change agent profiles.
 
+Setup checks the prerequisites and shows the tool directory, local project directory, and detected agent commands.
+In a terminal, press Enter to cancel without changes. Enter `y` to continue.
+If a script supplies answers through standard input, the first answer still applies to the first agent.
+
 Setup verifies the TLA+ downloads, builds the analyzer, and creates five Python tool environments.
 It asks which [agents](agents/README.md) to configure. For local skills, start setup in the trusted project directory.
-Check the displayed path before you accept. Some agents register MCP servers for the whole profile even with local skills.
+Some agents register MCP servers for the whole profile even with local skills.
+The summary lists configured agents and incomplete integrations. It does not check your agent login.
+If an integration fails, correct the reported problem and run `specular setup` again.
 Copilot context compaction needs Python 3.11 or later.
 
 For development, use `python -m pip install -e .` or `uv tool install -e .`.

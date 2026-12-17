@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
-import runpy
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from specular import layout
+from specular import jars, layout
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,20 +39,43 @@ def test_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert (runtime / "skills").read_text() == "unrelated"
 
 
+def archive(name: str, payload: bytes = b"ok") -> bytes:
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as jar:
+        for entry in jars.CONTENTS[name]:
+            jar.writestr(entry, payload)
+    return data.getvalue()
+
+
+class Download(io.BytesIO):
+    def geturl(self) -> str:
+        return "https://github.com/tlaplus"
+
+
 def test_verified_download(tmp_path: Path) -> None:
-    jars = runpy.run_path(str(ROOT / "scripts/infra/setup_jars.py"))
-    jars["RELEASES"].clear()
-    jars["RELEASES"]["example.jar"] = ("example/tag", hashlib.sha256(b"valid").hexdigest())
-    destination = tmp_path / "example.jar"
-    with patch("urllib.request.urlopen", side_effect=[io.BytesIO(b"bad"), io.BytesIO(b"valid")]) as fetch:
-        with pytest.raises(SystemExit, match="Checksum mismatch"):
-            jars["install"](tmp_path)
-        assert not list(tmp_path.iterdir())
-        jars["install"](tmp_path)
-        jars["install"](tmp_path)
-        assert destination.read_bytes() == b"valid"
-        destination.write_bytes(b"modified")
-        with pytest.raises(SystemExit, match="Unexpected checksum"):
-            jars["install"](tmp_path)
-        assert destination.read_bytes() == b"modified"
+    tlc = tmp_path / jars.TLC
+    tlc.write_bytes(archive(jars.TLC))
+    with patch("urllib.request.urlopen", side_effect=[Download(b"bad"), Download(archive(jars.COMMUNITY))]) as fetch:
+        with pytest.raises(ValueError, match="Invalid JAR"):
+            jars.install(tmp_path)
+        assert list(tmp_path.iterdir()) == [tlc]
+        with patch.object(jars, "smoke") as smoke:
+            jars.install(tmp_path)
+            tlc.write_bytes(archive(jars.TLC, b"new upstream build"))
+            jars.install(tmp_path)
+            assert smoke.call_count == 2
         assert fetch.call_count == 2
+
+
+def test_reject_incompatible_pair_without_replacing_original(tmp_path: Path) -> None:
+    for name in jars.RELEASES:
+        (tmp_path / name).write_bytes(archive(name))
+    tlc = tmp_path / jars.TLC
+    before = tlc.read_bytes()
+    with (
+        patch("urllib.request.urlopen", return_value=Download(archive(jars.TLC, b"bad build"))),
+        patch.object(jars, "smoke", side_effect=ValueError("TLC failed")),
+        pytest.raises(ValueError, match="TLC failed"),
+    ):
+        jars.install(tmp_path, refresh={jars.TLC})
+    assert tlc.read_bytes() == before

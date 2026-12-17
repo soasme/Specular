@@ -15,9 +15,12 @@ function show_usage {
 }
 
 function install_tlaplus {
-    # Explicit tool directories can contain custom builds. Only downloads
-    # and Specular-managed installations must match the release checksums.
-    if [[ -n "$CUSTOM_TOOLDIR" && -f "$TOOLDIR/tla2tools.jar" && -f "$TOOLDIR/CommunityModules-deps.jar" ]]; then
+    # Do not change custom tools or install dependencies during an active run.
+    if [[ -n "$CUSTOM_TOOLDIR" || -n "${SPECULAR_RUNTIME_LOCK_FD:-}" ]]; then
+        if [[ ! -r "$TOOLDIR/tla2tools.jar" || ! -r "$TOOLDIR/CommunityModules-deps.jar" ]]; then
+            echo "Missing TLA+ tools in $TOOLDIR. Check TOOLDIR or run specular setup --tools-only." >&2
+            exit 1
+        fi
         return
     fi
     if [[ "$TOOLDIR" == */specular_cli/_runtime/lib ]]; then

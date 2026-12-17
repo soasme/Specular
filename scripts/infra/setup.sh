@@ -295,13 +295,18 @@ setup_python_tool_env() {
   fi
 
   print_status "Setting up $tool_name Python environment..."
-  python3 -I -m venv "$venv_dir"
-  "$python_path" -I -m pip install --upgrade pip
-
-  if [[ -n "$requirements_file" && -f "$requirements_file" ]]; then
-    "$python_path" -I -m pip install -r "$requirements_file"
-  else
-    "$python_path" -I -m pip install "mcp<2"
+  if ! python3 -I -m venv "$venv_dir"; then
+    print_error "Cannot create $venv_dir. Check Python venv support and write permissions, then run specular setup again."
+    exit 1
+  fi
+  local packages=("mcp<2")
+  if [[ -n "$requirements_file" ]]; then
+    packages=(-r "$requirements_file")
+  fi
+  if ! "$python_path" -I -m pip install -q --upgrade pip ||
+     ! "$python_path" -I -m pip install -q "${packages[@]}"; then
+    print_error "Cannot install $tool_name dependencies. Check the pip error above, then run specular setup again."
+    exit 1
   fi
 
   print_success "$tool_name dependencies installed"
@@ -316,16 +321,11 @@ build_cfa_jar() {
     exit 1
   fi
 
-  if ! command_exists mvn; then
-    print_error "mvn is required to build the CFA jar for spec_analyzer"
+  print_status "Building CFA jar for spec_analyzer..."
+  if ! (cd "$cfa_dir" && mvn -q package -DskipTests); then
+    print_error "The CFA build failed. Check the Maven error and JAVA_HOME, then run specular setup again."
     exit 1
   fi
-
-  print_status "Building CFA jar for spec_analyzer..."
-  (
-    cd "$cfa_dir"
-    mvn package -DskipTests
-  )
   print_success "CFA jar built"
 }
 
@@ -334,12 +334,57 @@ build_cfa_jar() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LOCAL_ROOT="$PROJECT_ROOT"
+layout=""
+source "$SCRIPT_DIR/copilot_mcp.sh"
+
+print_status "Specular setup: prerequisites"
+if ! command_exists python3; then
+  print_error "Install Python 3.10 or later and run specular setup again."
+  exit 1
+fi
+if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+  print_error "Python 3.10 or newer is required (python3 on PATH is $(python3 --version 2>&1) at $(command -v python3)). Install Python 3.10 or newer, put it first on PATH, and run specular setup again."
+  exit 1
+fi
+print_success "Python found: $(python3 --version 2>&1)"
+python3 -I -B "$SCRIPT_DIR/setup_prereqs.py"
+
 if [[ "$PROJECT_ROOT" == */specular_cli/_runtime ]]; then
   LOCAL_ROOT="$(pwd -P)"
-  PROJECT_ROOT="$(python3 -I "$PROJECT_ROOT/src/specular/layout.py")"
-  print_status "Project for local agent configuration: $LOCAL_ROOT"
+  layout="$PROJECT_ROOT/src/specular/layout.py"
+  PROJECT_ROOT="$(python3 -I -B "$layout" --path)"
 fi
-source "$SCRIPT_DIR/copilot_mcp.sh"
+detected=()
+for cli in claude codex copilot opencode pi agy cursor-agent kiro-cli; do
+  if command_exists "$cli"; then detected+=("$cli"); fi
+done
+printf 'Detected agent commands: %s\n' "${detected[*]:-none}"
+printf 'Tools: %s\nProject for local agent configuration: %s\n' "$PROJECT_ROOT" "$LOCAL_ROOT"
+echo "Setup downloads and verifies the TLA+ tools, creates five Python environments,"
+echo "and builds the analyzer. You choose which agents to configure."
+# Piped input already contains answers to the agent questions.
+if [[ -t 0 ]]; then
+  while true; do
+    read -rp "Continue? [y/N] " answer || input_ended "Continue?"
+    case "$answer" in
+      [Yy]|[Yy][Ee][Ss]) break ;;
+      ""|[Nn]|[Nn][Oo]) print_status "Setup cancelled. No changes made."; exit 0 ;;
+      *) echo "Please answer y or n." ;;
+    esac
+  done
+fi
+if [[ -n "${layout:-}" ]]; then
+  PROJECT_ROOT="$(python3 -I "$layout")"
+fi
+# Keep the directory lock on the shell's descriptor until setup exits.
+exec 9< "$PROJECT_ROOT"
+python3 -I -c '
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("Another setup is in progress. Wait for it to finish, then run specular setup again.")
+'
 # Run the remaining setup from the trusted checkout rather than the caller's directory.
 cd "$PROJECT_ROOT"
 TRACE_DEBUGGER_DIR="$PROJECT_ROOT/tools/trace_debugger"
@@ -369,31 +414,6 @@ AGY_MCP_CONFIG="$HOME/.gemini/config/mcp_config.json"
 # so the tool's own timeout result reaches the agent first. A negative value
 # would also drop the connect limit.
 AGY_MCP_TIMEOUT_SECONDS=1800
-
-print_status "Project root: $PROJECT_ROOT"
-
-# ─── Prerequisites ───────────────────────────────────────────────────────────
-
-if ! command_exists python3; then
-  print_error "Python 3 is required but not found"
-  exit 1
-fi
-if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
-  print_error "Python 3.10 or newer is required (python3 on PATH is $(python3 --version 2>&1) at $(command -v python3)). Install Python 3.10 or newer, put it first on PATH, and run specular setup again."
-  exit 1
-fi
-print_success "Python found: $(python3 --version 2>&1)"
-
-if ! command_exists java; then
-  print_error "Java is required but not found"
-  exit 1
-fi
-print_success "Java found: $(java -version 2>&1 | head -n1)"
-
-if ! command_exists mvn; then
-  print_error "Maven is required. Install Maven and run specular setup again."
-  exit 1
-fi
 
 print_status "Checking TLA+ jars..."
 python3 -I "$SCRIPT_DIR/setup_jars.py" "$PROJECT_ROOT/lib"

@@ -26,10 +26,12 @@ def runtime_root(root: Path) -> Path:
 
 
 def _link(source: Path, destination: Path) -> None:
-    if destination.is_symlink() and destination.readlink() == source:
-        return
     # Never replace an unrelated file, directory, or symlink during setup.
-    destination.symlink_to(source)
+    try:
+        destination.symlink_to(source)
+    except FileExistsError:
+        if not destination.is_symlink() or destination.readlink() != source:
+            raise
 
 
 def prepare(root: Path) -> Path:
@@ -52,4 +54,13 @@ def prepare(root: Path) -> Path:
 if __name__ == "__main__":
     bundle = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(bundle / "src"))
-    print(prepare(bundle))
+    try:
+        print(runtime_root(bundle) if sys.argv[1:] == ["--path"] else prepare(bundle))
+    except FileExistsError as exc:
+        sys.exit(
+            f"Setup found a conflicting file at {exc.filename2 or exc.filename}. Move it aside and run specular setup again."
+        )
+    except OSError as exc:
+        sys.exit(
+            f"Cannot prepare the Specular runtime: {exc}. Check the path and permissions, then run specular setup again."
+        )

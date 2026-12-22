@@ -411,6 +411,31 @@ With `--skip-classification`, Specular produces no new ratings. A change to the 
 
 `--no-isolate` selects the legacy layout, which writes to `.specular-output/` in the current directory, or `<name>/.specular-output/` for several targets. It cannot be combined with `--keep-original`.
 
+### Specs in Your Repository
+
+Spec generation and validation, including repairs, also copy each target's `.tla` and `.cfg` files into its source repository, so you can review and commit them next to the code:
+
+```text
+<artifact>/.specular/specs/<name>/
+├── base.tla
+├── base.cfg
+├── MC.tla
+├── MC.cfg
+├── Trace.tla
+├── Trace.cfg
+└── ...          # Other modules and configs, such as MC_hunt_*.cfg
+```
+
+Set `SPECULAR_SPECS_DIR` to use another folder. A relative path starts at the source repository (the `--artifact` directory); an absolute path is used as is. Each target gets its own `<name>/` below it. Set the variable again when you resume a run.
+
+```bash
+SPECULAR_SPECS_DIR=specs/tla specular run mysys --artifact=/path/to/repo
+```
+
+A later run overwrites files with the same name, including your edits to them, so commit changes you want to keep. It does not delete files that it no longer generates. Each `.tla` file starts with the Specular version and the commit that was checked out when it was copied; uncommitted changes are not recorded. The run directory keeps its own copy, which is the one that later steps read.
+
+With `--keep-original`, which `--ci-init` always uses, the specs go to the private source copy and appear in `changes.patch`; your checkout does not change. Incremental CI runs do not write this copy.
+
 ## TLC Resources
 
 TLC can use substantial memory and temporary disk space. The bundled `scripts/tlc/run_model_check.sh` stores states under `TMPDIR` (or `/tmp`); set `TLC_STATE_DIR` to a larger or faster file system when needed.
@@ -536,7 +561,7 @@ Most users should run `specular run`, which executes every step in order. The co
 | Command | What it does | Required input | Main output |
 |---|---|---|---|
 | `analyze` | Launches an agent to inspect the source, mine Git history and issues, identify evidence-backed modeling Scenarios, and decide what should be modeled | Target source and the four-field target descriptor | `modeling-brief.md`, `analysis-report.md` |
-| `specgen` | Converts the modeling brief into code-faithful TLA+ specifications | Source and `modeling-brief.md` | `spec/base.tla`, `spec/MC.tla`, `spec/Trace.tla`, configs, and `instrumentation-spec.md` |
+| `specgen` | Converts the modeling brief into code-faithful TLA+ specifications | Source and `modeling-brief.md` | `spec/base.tla`, `spec/MC.tla`, `spec/Trace.tla`, configs, and `instrumentation-spec.md`; a [copy of the specs](#specs-in-your-repository) in the source repository |
 | `harness` | Instruments the implementation and runs test scenarios to collect execution traces | Source and generated specifications | `harness/` and `traces/*.ndjson` |
 | `validate` | Checks real traces against the specification, runs TLC, and investigates counterexamples | Source, specifications, harness, and traces | `spec/bug-report.md`, `spec/findings.json`, TLC output, and `spec/changelog.md` |
 | `confirm` | Audits and reproduces each candidate bug against the real implementation | Source, modeling brief, and bug report | `confirmed-bugs.md`, reproduction tests, and any repair requests |

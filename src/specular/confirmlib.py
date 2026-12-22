@@ -45,7 +45,7 @@ from typing import Any
 from urllib.parse import quote_from_bytes
 
 from specular import brief as modeling_brief
-from specular import confirm_first, persistent_findings, quota, resumelib, summary_view
+from specular import confirm_first, persistent_findings, quota, resumelib, specs_export, summary_view
 from specular.adapters.utils.final_answer import last_message_path, read_answer
 from specular.finding_reports import CLASSIFICATION, CONFIRMATION, record_path, unfenced, without_severity_fields
 from specular.notes import worker_notes_identity, worker_notes_section
@@ -1972,6 +1972,14 @@ def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
     if output_rel is not None and output_rel.parts:
         rel = output_rel.as_posix()
         pathspec += [f":(exclude){rel}", f":(exclude){rel}/**"]
+    # Exported specs are Specular output too: rewriting them must not drop cached verdicts.
+    # Targets of a batch can share a repository, so leave out each one's folder.
+    targets = cfg.ws.targets if isinstance(cfg.ws, Workspace) else []
+    names = {cfg.name, *(target.split("|", 1)[0].strip() for target in targets)}
+    for name in sorted(filter(None, names)) if cfg.repo_dir else []:
+        exported = specs_export.target_specs_dir(Path(cfg.repo_dir), name).resolve()
+        if exported.is_relative_to(root):
+            pathspec.append(f":(exclude,literal){exported.relative_to(root).as_posix()}")
     return pathspec
 
 

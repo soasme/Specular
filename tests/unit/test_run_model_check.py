@@ -517,7 +517,7 @@ class RunModelCheckTests(unittest.TestCase):
         modules = self.root / "lib/CommunityModules-deps.jar"
         modules.touch()
         env = self.env(SPECULAR_TLC_BACKEND="manyan")
-        result = self.run_wrapper(env, "manyan.log", "-C", "-j", "trace.json")
+        result = self.run_wrapper(env, "manyan.log", "-C", "-j", "trace.json", "-t", "2")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("this request: 2 GiB", result.stdout)
         argv = self.java_log.read_text().splitlines()
@@ -526,6 +526,9 @@ class RunModelCheckTests(unittest.TestCase):
         self.assertNotIn("-checkpoint", argv)
         self.assertEqual(argv[argv.index("-dumpTrace") + 1 :][:2], ["json", "trace.json"])
         self.assertIn(f"-DTLA-Library={modules}", argv)
+        # The reservation (-m 1G plus -M 1G) and the timeout (-t 2 minutes) go to Manyan.
+        self.assertEqual(argv[argv.index("-memory") + 1], str(2 * 1024**3))
+        self.assertEqual(argv[argv.index("-timeout") + 1], str(2 * 60))
         rejected = self.run_wrapper(env, "checkpoint.log", "-C", "-k", "10")
         self.assertEqual(rejected.returncode, 1)
         self.assertIn("-k 0", rejected.stdout)

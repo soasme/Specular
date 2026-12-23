@@ -896,7 +896,9 @@ def export_workspace_specs(ws: Workspace, name: str) -> None:
     if not repo or not is_safe_target_name(name):
         return
     try:
-        destination = specs_export.export_specs(ws.work_dir(name) / "spec", Path(repo), name)
+        destination = specs_export.export_specs(
+            ws.work_dir(name) / "spec", Path(repo), name, private=ws.uses_private_source()
+        )
     except (OSError, ValueError) as exc:
         print(f"WARNING: cannot copy specs for {name} into its repository: {exc}", file=sys.stderr)
         return

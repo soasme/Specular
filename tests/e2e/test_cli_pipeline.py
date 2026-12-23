@@ -346,6 +346,8 @@ class CliE2E(unittest.TestCase):
         self.assertEqual(baseline["validation_status"], "UNVERIFIED")
         self.assertEqual(baseline["source"]["before"]["path"], str(artifact))
         self.assertIsNone(baseline["source"]["before"]["commit"])
+        exported = artifact / ".specular/specs/footest/base.tla"
+        self.assertTrue(exported.read_text().endswith("Source commit: unknown\nfixture model\n"))
         snapshot = run / baseline["assets"]
         self.assertEqual((snapshot / "spec/base.tla").read_text(), "fixture model\n")
         self.assertTrue((snapshot / "harness/run.sh").is_file())
@@ -533,6 +535,7 @@ class CliE2E(unittest.TestCase):
         run = self.sole_run_dir(root)
         target = run / "footest" / ".specular-output"
         self.assertTrue((target / "byom-modification-report.md").is_file())
+        self.assertTrue((artifact / ".specular/specs/footest/base.tla").read_text().endswith("seeded\n"))
         summary = (run / "pipeline-summary.md").read_text()
         self.assertIn("- **Phase 1 (Analysis)**: SKIPPED (BYOM)", summary)
         self.assertNotIn("- **Phase 1 (Analysis)**: OK", summary)

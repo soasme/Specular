@@ -1979,7 +1979,10 @@ def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
     for name in sorted(filter(None, names)) if cfg.repo_dir else []:
         exported = specs_export.target_specs_dir(Path(cfg.repo_dir), name).resolve()
         if exported.is_relative_to(root):
-            pathspec.append(f":(exclude,literal){exported.relative_to(root).as_posix()}")
+            folder = Path(re.sub(r"([*?\[\\])", r"\\\1", exported.relative_to(root).as_posix()))
+            pathspec += [
+                f":(exclude,glob){(folder / f'*{suffix}').as_posix()}" for suffix in specs_export.SPEC_SUFFIXES
+            ]
     return pathspec
 
 

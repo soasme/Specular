@@ -192,6 +192,8 @@ class SingleSessionCLI(unittest.TestCase):
         self.assertFalse((work / "spec/.repair-phase3-snapshot.json").exists())
         self.assertFalse((work / "spec/.repair-phase3-commit.json").exists())
         self.assertTrue((work / "confirmed-bugs-round-1.md").is_file())
+        exported = self.source / ".specular/specs/footest/base.tla"
+        self.assertTrue(exported.read_text().endswith("fixture repaired model\n"))
         loop = json.loads((run / "repair-loop.json").read_text())
         self.assertEqual((loop["round"], loop["pending"]), (1, []))
         self.assertEqual(self.request(run)["repair_round"], 1)

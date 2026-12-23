@@ -426,15 +426,15 @@ Spec generation and validation, including repairs, also copy each target's `.tla
 └── ...          # Other modules and configs, such as MC_hunt_*.cfg
 ```
 
-Set `SPECULAR_SPECS_DIR` to use another folder. A relative path starts at the source repository (the `--artifact` directory); an absolute path is used as is. Each target gets its own `<name>/` below it. Set the variable again when you resume a run.
+Set `SPECULAR_SPECS_DIR` to use another folder. A relative path starts at the source repository (the `--artifact` directory) and must stay inside it; an absolute path is used as is. Each target gets its own `<name>/` below it. Set the variable again when you resume a run.
 
 ```bash
 SPECULAR_SPECS_DIR=specs/tla specular run mysys --artifact=/path/to/repo
 ```
 
-A later run overwrites files with the same name, including your edits to them, so commit changes you want to keep. It does not delete files that it no longer generates. Each `.tla` file starts with the Specular version and the commit that was checked out when it was copied; uncommitted changes are not recorded. The run directory keeps its own copy, which is the one that later steps read.
+A later run overwrites files with the same name, including your edits to them, so commit changes you want to keep. It does not delete files that it no longer generates. Each `.tla` file starts with the Specular version and the commit that was checked out when it was copied; uncommitted changes are not recorded, and the commit is `unknown` without Git. The run directory keeps its own copy, which is the one that later steps read.
 
-With `--keep-original`, which `--ci-init` always uses, the specs go to the private source copy and appear in `changes.patch`; your checkout does not change. Incremental CI runs do not write this copy.
+With `--keep-original`, which CI runs with `--ci-dir` always use, a relative folder is in the private source copy, so the specs appear in `changes.patch` and your checkout does not change. An absolute folder is written directly, even if it is in your checkout. Incremental CI runs do not write this copy.
 
 ## TLC Resources
 

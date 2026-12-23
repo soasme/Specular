@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -5,7 +6,8 @@ import pytest
 
 from specular import confirmlib, specs_export
 from specular.cli import VERSION
-from specular.phaselib import SpecGenerationPhase, SpecValidationPhase, Workspace
+from specular.phaselib import SpecGenerationPhase, SpecValidationPhase, Workspace, export_workspace_specs
+from specular.snapshotlib import prepare_sources
 
 
 @pytest.fixture(autouse=True)
@@ -128,3 +130,107 @@ def test_rewriting_exported_specs_keeps_cached_verdicts(tmp_path: Path) -> None:
 
     (repo / "source.txt").write_text("changed")
     assert confirmlib._repo_cache_identity(cfg) != before
+
+
+def _confirm_config(repo: Path, run_dir: Path, name: str = "raft") -> confirmlib.ConfirmConfig:
+    ws = Workspace([name], artifact=str(repo), run_dir=run_dir)
+    return confirmlib.ConfirmConfig(name, ws, Path("/adapter"), repo_dir=str(repo), worktree=False)
+
+
+def test_source_changes_beside_exported_specs_drop_cached_verdicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _ = _repo(tmp_path)
+    monkeypatch.setenv(specs_export.SPECS_DIR_ENV, ".")
+    (repo / "raft").mkdir()
+    (repo / "raft/node.rs").write_text("before")
+    cfg = _confirm_config(repo, tmp_path / "run")
+    before = confirmlib._repo_cache_identity(cfg)
+
+    (repo / "raft/node.rs").write_text("after")
+
+    assert confirmlib._repo_cache_identity(cfg) != before
+
+
+@pytest.mark.parametrize("name", ["raft", "raft [1]*", "r?ft"])
+def test_stale_and_oddly_named_exports_keep_cached_verdicts(tmp_path: Path, name: str) -> None:
+    repo, _ = _repo(tmp_path)
+    cfg = _confirm_config(repo, tmp_path / "run", name)
+    before = confirmlib._repo_cache_identity(cfg)
+
+    destination = specs_export.export_specs(_specs(tmp_path / "spec"), repo, name)
+    assert destination is not None
+    (destination / "MC_hunt_old.cfg").write_text("no longer generated")
+
+    assert confirmlib._repo_cache_identity(cfg) == before
+
+
+def _workspace(tmp_path: Path, repo: Path, name: str = "raft") -> Workspace:
+    ws = Workspace([name], artifact=str(repo), run_dir=tmp_path / "run")
+    _specs(ws.work_dir(name) / "spec")
+    return ws
+
+
+@pytest.mark.parametrize("setting", ["~no-such-user-373/specs", "../outside"])
+def test_unusable_setting_warns_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    repo, _ = _repo(tmp_path)
+    ws = _workspace(tmp_path, repo)
+    monkeypatch.setenv(specs_export.SPECS_DIR_ENV, setting)
+
+    export_workspace_specs(ws, "raft")
+
+    assert "WARNING: cannot copy specs for raft" in capsys.readouterr().err
+    assert [path.name for path in repo.iterdir()] == [".git"]
+    assert not (tmp_path / "outside").exists()
+    confirmlib._repo_cache_identity(_confirm_config(repo, tmp_path / "run"))
+
+
+@pytest.mark.parametrize("blocker", ["file", "read-only"])
+def test_folder_that_cannot_be_written_only_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], blocker: str
+) -> None:
+    if blocker == "read-only" and os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    repo, _ = _repo(tmp_path)
+    ws = _workspace(tmp_path, repo)
+    folder = repo / ".specular/specs/raft"
+    folder.parent.mkdir(parents=True)
+    if blocker == "file":
+        folder.write_text("in the way")
+    else:
+        folder.mkdir(mode=0o500)
+
+    export_workspace_specs(ws, "raft")
+
+    assert "WARNING: cannot copy specs for raft" in capsys.readouterr().err
+    assert folder.is_file() if blocker == "file" else not list(folder.iterdir())
+
+
+def test_private_copy_records_the_original_commit_and_leaves_the_checkout_alone(tmp_path: Path) -> None:
+    repo, commit = _repo(tmp_path)
+    run_dir = tmp_path / "run"
+    prepare_sources(run_dir, {"raft": repo})
+    ws = _workspace(tmp_path, repo)
+
+    export_workspace_specs(ws, "raft")
+
+    exported = run_dir / "raft/source/.specular/specs/raft/base.tla"
+    assert exported.read_text().startswith(_header(commit))
+    assert not (repo / ".specular").exists()
+
+
+def test_private_copy_without_git_ignores_an_enclosing_repository(tmp_path: Path) -> None:
+    repo, _ = _repo(tmp_path)
+    source = repo / "plain"
+    source.mkdir()
+    run_dir = repo / "run"
+    prepare_sources(run_dir, {"raft": source})
+    ws = Workspace(["raft"], artifact=str(source), run_dir=run_dir)
+    _specs(ws.work_dir("raft") / "spec")
+
+    export_workspace_specs(ws, "raft")
+
+    exported = run_dir / "raft/source/.specular/specs/raft/base.tla"
+    assert exported.read_text().startswith(_header("unknown"))

@@ -465,17 +465,17 @@ wheels = [
 
 [[package]]
 name = "manyan"
-version = "0.33.2"
+version = "0.35.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/27/84/ea1d837b9b9909f78358fa808b0a7f3e6ad0f975a580648d16269b9427fd/manyan-0.33.2-py3-none-macosx_11_0_arm64.whl", hash = "sha256:4459552e672e2bd608e288adbe042ab385abcb629710566783f13ae779d8bcb1", size = 1571528, upload-time = "2026-12-22T08:50:52.954Z" },
-    { url = "https://files.pythonhosted.org/packages/2c/09/2fe5403ed7bcba48bd55d3c1223fb8a3459d9471f2e22f26d6f74170e0e4/manyan-0.33.2-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:c0252e54284d018ba8e9cd5b4abefa5a232e9d1d43bf40644166b88f7e3b3b69", size = 1652697, upload-time = "2026-12-22T08:50:54.698Z" },
-    { url = "https://files.pythonhosted.org/packages/9d/ca/06f2476c247cf91238c48f715bf9d7fb8ad676b10260a13413df019a63a4/manyan-0.33.2-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:cb5347b2654038a8518c2cf761aed7409d0d9f1c25fddd231dcb346032e09a20", size = 2238133, upload-time = "2026-12-22T08:50:56.085Z" },
-    { url = "https://files.pythonhosted.org/packages/22/05/55aa1d1ef7f4a2afbd3887c18e780dac8da9ed8462c418229b81bd0065e1/manyan-0.33.2-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:01f0da8ea1232ab816b1328e901b9e20a8f9e9a56fcd1242dff4f41a64a6c092", size = 2226383, upload-time = "2026-12-22T08:50:57.618Z" },
-    { url = "https://files.pythonhosted.org/packages/0e/85/d9fbb7fd6f3d4e7c6a7a4ee232410c2ab537c95ab005a2329b7f7e5e8bd2/manyan-0.33.2-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:64782fd4f393abe1c23b661e1d3ac0a08a08b02006d58e0e43603ee639264f5f", size = 2264086, upload-time = "2026-12-22T08:50:59.186Z" },
-    { url = "https://files.pythonhosted.org/packages/cb/f3/7f783cdeadfb1da375d4d3e0b960c9854739ecd5903ded3fb3d6834f7bf1/manyan-0.33.2-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:c67278774f6fcb01baa092469c21eddb9ab7c7ad56e4cb30462f985c6edd0212", size = 2246950, upload-time = "2026-12-22T08:51:00.587Z" },
-    { url = "https://files.pythonhosted.org/packages/a9/79/31ea99800eb27b477a9389e61f85304402ee9f54682617d293d235f484d4/manyan-0.33.2-py3-none-win_amd64.whl", hash = "sha256:84492cd62bfa8b5cb42ea3a6f23d4f81accfc203badd6f98a7bbfca04262368b", size = 2019188, upload-time = "2026-12-22T08:51:02.219Z" },
-    { url = "https://files.pythonhosted.org/packages/4d/98/769744b33bc381ddf62c695c53a80ae13e17eafc60f17e561a577bdd1a98/manyan-0.33.2-py3-none-win_arm64.whl", hash = "sha256:c870c74fb7796305ca0eef3e590eba2d9339650c9c518a1cf6d46abfeb8391c8", size = 2019190, upload-time = "2026-12-22T08:51:03.746Z" },
+    { url = "https://files.pythonhosted.org/packages/50/3b/404f5757cd67c99ab2cd2e693b6ab433b82dbfee17b8678e5afb84eef3fa/manyan-0.35.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:0540b95acc88c25925f992d1fdd45fbb08b1a18d19b1ce0c924376f7f1e38e90", size = 1678840, upload-time = "2026-12-23T19:37:10.957Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/a2/5a38520b01fcd7785c99e23ff9d487eb779a500f3c316f1bb79ec673bc0f/manyan-0.35.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:94f58af6ff9ee3677de3512c91970162f7f74fe90387671b144a8aa72f0c6c23", size = 1761406, upload-time = "2026-12-23T19:37:13.06Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/ae/dd691e834c166fe4069d78a159c4bf1bd3ab94542d86c5a654536395718d/manyan-0.35.0-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:c684b81241382b8c7ebef5941c8e817e9731dafa705f01322f268aa78e09103d", size = 2387921, upload-time = "2026-12-23T19:37:14.763Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/b1/89e150eaf225f90f609f9052706c89eae2da136d5ab0c314e16129ddad2d/manyan-0.35.0-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:201ad317acecc790c82cf4ee932916f77f661ccd50df3d2a36925530583ab7c2", size = 2362545, upload-time = "2026-12-23T19:37:16.451Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/9a/88a169bf4520c30d8685f44825c0209db2cdd6b5c00c237ea7b6c851873b/manyan-0.35.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:217d280b987abd76d2cd603456f980d3eb7c7613c43a372c493989dc7574bb6e", size = 2418764, upload-time = "2026-12-23T19:37:18.225Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/d6/0882ec02403a2dec93a269fdaa82297b29b2433bb880311747e1c56869d7/manyan-0.35.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:09336cb2df21e24f61f1487feda75fbf0ac3b2a4b451a6f796b45a8a4efd0af6", size = 2385100, upload-time = "2026-12-23T19:37:19.857Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/76/19ed36a294d29cc9e9bc10d0c3748d2d271dd1ba7f07f25ace9bb23fcc8d/manyan-0.35.0-py3-none-win_amd64.whl", hash = "sha256:445fea9fd19e4ee2e30a348735ee1130bb796f14ed0274ea9fac73672eaf32e0", size = 2096123, upload-time = "2026-12-23T19:37:21.552Z" },
+    { url = "https://files.pythonhosted.org/packages/67/0b/babc0619ba043785eba340db57c08c394c2f88160971845fb85f8d9a02c9/manyan-0.35.0-py3-none-win_arm64.whl", hash = "sha256:d93187d294168d550004179e0cb730bba7431e928e475b695405081e9d1b43ec", size = 2096125, upload-time = "2026-12-23T19:37:23.193Z" },
 ]
 
 [[package]]
@@ -1160,7 +1160,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.0.0" },
-    { name = "manyan", specifier = ">=0.33.2" },
+    { name = "manyan", specifier = ">=0.35.0" },
     { name = "mcp", marker = "extra == 'dev'", specifier = ">=1.0.0" },
     { name = "mypy", marker = "extra == 'dev'" },
     { name = "pytest", marker = "extra == 'dev'" },

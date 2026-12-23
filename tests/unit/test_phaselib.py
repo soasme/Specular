@@ -540,6 +540,15 @@ class TestCheckOnly(PhaseCase):
                 self.assertNotIn("[DRY RUN]", out)
                 self.assertFalse((self.work_dir() / "index.md").exists())
 
+    def test_each_phase_rejects_duplicate_target_names(self) -> None:
+        for spec in PHASES:
+            with self.subTest(phase=spec["key"]):
+                self.seed(spec["inputs"])
+                args = ["--check", *([self.artifact_flag()] if spec["artifact"] else []), NAME, NAME.upper()]
+                rc, out = self.run_phase(spec["key"], args)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"ERROR: duplicate target name: {NAME.upper()!r}", out)
+
     def test_each_artifact_phase_expands_home_directory(self) -> None:
         home = self.tmp()
         repo = home / "cass-operator"
@@ -554,6 +563,18 @@ class TestCheckOnly(PhaseCase):
                 rc, out = self.run_phase(spec["key"], ["--check", "--artifact=~/cass-operator", NAME])
                 self.assertEqual(rc, 0, out)
                 self.assertIn(spec["ok"], out)
+
+    def test_each_phase_rejects_unsafe_target_names(self) -> None:
+        outside = self.tmp() / "outside"
+        for spec in PHASES:
+            for target in ("../escape", "a/b", str(outside)):
+                with self.subTest(phase=spec["key"], target=target):
+                    args = ["--check", *([self.artifact_flag()] if spec["artifact"] else []), target]
+                    rc, out = self.run_phase(spec["key"], args)
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn(f"ERROR: unsafe target name: {target!r}", out)
+        self.assertFalse(outside.exists())
+        self.assertFalse((self.run_dir.parent / "escape").exists())
 
     def test_validation_check_remains_a_shallow_preflight(self) -> None:
         spec_dir = self.work_dir() / "spec"
@@ -1528,6 +1549,39 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("MISSING modeling-brief.md", out)
         self.assertIn("Handoff validation failures:", out)
 
+    def test_zero_adapter_exit_with_empty_brief_fails_the_analysis_handoff(self) -> None:
+        self.write_adapter('printf "\\n" > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+
+        rc, out = self.run_analysis()
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn("EMPTY modeling-brief.md", out)
+        self.assertIn(f"FAILED  {NAME}: next-phase prerequisites not met", out)
+
+    def test_each_handoff_rejects_an_empty_input(self) -> None:
+        ws = phaselib.Workspace([NAME], artifact=str(self.tmp()))
+        for producer in phaselib.PHASES.values():
+            consumer = phaselib.PHASES.get(producer.next_phase_key or "")
+            if consumer is None or not consumer.handoff_inputs:
+                continue
+            for rel in consumer.handoff_inputs:
+                with self.subTest(handoff=consumer.key, empty=rel), contextlib.redirect_stdout(io.StringIO()):
+                    self.seed(list(consumer.handoff_inputs))
+                    self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [])
+                    (self.work_dir() / rel).write_text(" \n")
+                    self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [(NAME, 1)])
+
+    def test_review_rejects_unsafe_target_name_before_launch(self) -> None:
+        outside = self.tmp() / "outside"
+        self.write_adapter('touch "$0.ran"\n')
+
+        rc, out = self.run_phase("review", ["analysis", f"--agent={self.adapter.stem}", str(outside)])
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR: unsafe target name: {str(outside)!r}", out)
+        self.assertFalse(Path(f"{self.adapter}.ran").exists())
+        self.assertFalse(outside.exists())
+
     def test_disabled_skill_does_not_claim_a_session_or_archive_outputs(self) -> None:
         self.adapter = self.adapter.with_name("codex.sh")
         self.write_adapter('printf brief > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
@@ -1645,6 +1699,15 @@ class TestHandoffGate(PhaseCase):
 
         self.assertEqual(rc, 9, out)
         self.assertEqual(calls, [["passed"]])
+
+    def test_review_rejects_duplicate_target_names_before_launch(self) -> None:
+        self.write_adapter('touch "$0.ran"\n')
+
+        rc, out = self.run_phase("review", ["analysis", f"--agent={self.adapter.stem}", NAME, NAME])
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR: duplicate target name: {NAME!r}", out)
+        self.assertFalse(Path(f"{self.adapter}.ran").exists())
 
     def test_handoff_failures_are_attributed_per_target(self) -> None:
         self.write_adapter(

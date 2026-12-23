@@ -178,7 +178,7 @@ specular run \
   "cometbft|cometbft/cometbft|Go|Tendermint BFT"
 ```
 
-Quote the target descriptor, because `|` is special in the shell. Its fields are the output name, the GitHub repository, the primary language, and the reference algorithm or design document.
+Quote the target descriptor, because `|` is special in the shell. Its fields are the output name, the GitHub repository, the primary language, and the reference algorithm or design document. The output name must be a single folder name, without `/` or `..`.
 
 By default Specular works in the `--artifact` checkout itself, and harness generation and bug reproduction may modify it. Add `--keep-original` to work on a private copy instead; see [Output Structure](#output-structure).
 
@@ -527,6 +527,16 @@ IronTLA selects CPU or GPU automatically. Set `SPECULAR_IRONTLA_GPU=off` for CPU
 
 Use TLC for JSON counterexamples (`-j`), simulation files (`-f`), periodic checkpoints (`-k` other than 0) or action composition (`-A`). Memory settings `-m` and `-M` reserve their sum against the shared budget (1G each by default). They do not cap native memory use.
 
+### Checking counterexamples with TLC
+
+When another checker reports an invariant violation (exit 12), Specular uses TLC’s Java API to check the reported initial state, each transition and the named invariant at the last state. TLC checks the state constraint before the action constraint. A false constraint stops further exploration but still allows an invariant violation on the last state. If a constraint fails to evaluate, the trace is unconfirmed.
+
+Successful checks are silent. If a step fails or TLC cannot verify the path, the log shows `TLC replay: unconfirmed` with a reason. `wait_tlc` returns the same message in `replay_warning`. The original exit code stays 12. A warning means the path needs review. For example, `ALIAS` can hide state values, so Specular marks these traces as unconfirmed.
+
+Specular reads TLC-style printed states by default. A temporary module preserves TLA+ values such as sets and functions. The original spec and configuration stay unchanged. Backends can set `REPLAY_FORMAT=json` to request a JSON trace as WarpSpec does, or `REPLAY_FORMAT=none` for unsupported formats. Specular checks the JSON against the typed states. Without printed values, only integer and Boolean JSON states are supported. JSON traces go to `<log>.trace.json` unless you specify a path with `-j`.
+
+Replay uses one worker, a 256 MiB heap and 128 MiB of direct memory. It has up to 60 seconds within the remaining check budget. It skips TLC itself, clean runs, `-C` (multiple violations), deadlocks and liveness errors.
+
 ## Resuming a Run
 
 Use a stable ID when a run may need to be resumed:
@@ -582,13 +592,15 @@ Later steps take only the target `name`. Keep passing `--artifact` to `specgen`,
 specular specgen --agent=codex --artifact=/path/to/source name
 ```
 
-A single-target command uses `.specular-output/` in the current directory, and a multi-target command uses `<name>/.specular-output/`; when `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`.
+A single-target command uses `.specular-output/` in the current directory, and a multi-target command uses `<name>/.specular-output/`; when `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`. Each target in one command needs its own name; names that differ only in letter case count as the same.
 
 Use `--check` to check a step's input paths without starting an agent. It does not validate file contents:
 
 ```bash
 specular validate --check --artifact=/path/to/source name
 ```
+
+When an agent finishes a step, the step fails if a file the next step needs is empty.
 
 ## CLI Reference
 

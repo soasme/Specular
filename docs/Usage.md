@@ -399,11 +399,15 @@ Open `runs/latest/index.md` to select a target. Its `.specular-output/` director
 
 | Report | What to look for |
 |---|---|
-| `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity within each group. Check the conditions and validation limits before applying a result. |
-| `confirmed-bugs.md` | Compare confirmed bugs, severity and impact. Follow a bug number for the trigger, root cause, evidence and suggested fix. |
+| `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity, then likelihood, within each group. Check the conditions and validation limits before applying a result. |
+| `confirmed-bugs.md` | Compare confirmed bugs by severity, likelihood and impact. Follow a bug number for the trigger, root cause, evidence and suggested fix. |
 | `index.md` | Find models, validation records, per-finding tests, investigations, logs and discussions. |
 
 Bug numbers match across reports for the same target and run. Select a method in **Reproduction** to open the corresponding test when available. The details retain the observed trial counts. “Reproduced” means the method was not recorded. “Newly identified” reflects the prior reports Specular could find. A bug fixed upstream can still affect the tested revision.
+
+Severity says how bad a bug is. Likelihood says how easily a user can hit it. `High` means normal use can hit it. `Medium` needs something more, such as an optional feature or a narrow race. `Low` needs an unusual combination, such as a rare setup, or several events that must also hit a narrow race. Likelihood is a judgment from the evidence, not a measured probability. Only reproduced bugs have a likelihood rating.
+
+Incremental CI shows likelihood when available. If CI reuses a previous confirmation, it keeps the recorded likelihood and trigger conditions. An unrated bug stays unrated until it is reassessed. Likelihood does not change the CI verdict.
 
 With `--skip-classification`, Specular produces no new ratings. A change to the confirmation results invalidates previous ratings. See `pipeline-summary.md` in the run directory for stage status.
 
@@ -438,7 +442,18 @@ With `--keep-original`, which CI runs with `--ci-dir` always use, a relative fol
 
 ## TLC Resources
 
-TLC can use substantial memory and temporary disk space. The bundled `scripts/tlc/run_model_check.sh` stores states under `TMPDIR` (or `/tmp`); set `TLC_STATE_DIR` to a larger or faster file system when needed.
+TLC can use substantial memory and temporary disk space. During model checking and trace validation, it writes its state files, which can take many GB, to the system temporary directory (usually `/tmp`), and Specular deletes them when TLC ends. To use a larger or faster disk, set `TMPDIR` to an existing directory on it before you start Specular:
+
+```bash
+TMPDIR=/data/tmp specular run ...
+```
+
+| Variable | What it moves |
+|---|---|
+| `TMPDIR` | TLC state files and other temporary files |
+| `TLC_STATE_DIR` | Only TLC state files; it takes precedence over `TMPDIR` |
+
+If an agent runs TLC directly with `java`, neither variable applies, and the state files stay where the agent ran it.
 
 All TLC processes of a run share one memory budget: by default, 80% of the memory available when the first TLC starts. A TLC launch that would exceed the remaining budget is rejected before Java starts. To divide a machine among several runs, set the budget explicitly:
 
@@ -575,7 +590,7 @@ Most users should run `specular run`, which executes every step in order. The co
 | `harness` | Instruments the implementation and runs test scenarios to collect execution traces | Source and generated specifications | `harness/` and `traces/*.ndjson` |
 | `validate` | Checks real traces against the specification, runs TLC, and investigates counterexamples | Source, specifications, harness, and traces | `spec/bug-report.md`, `spec/findings.json`, TLC output, and `spec/changelog.md` |
 | `confirm` | Audits and reproduces each candidate bug against the real implementation | Source, modeling brief, and bug report | `confirmed-bugs.md`, reproduction tests, and any repair requests |
-| `classify` | Assigns severity and prepares the concise findings text used by the target summary | Full confirmation record | Ratings in `confirmed-bugs.md` and findings in `summary.md` |
+| `classify` | Assigns severity and likelihood and prepares the concise findings text used by the target summary | Full confirmation record | Ratings in `confirmed-bugs.md` and findings in `summary.md` |
 
 For example, run only the code analysis with Codex:
 

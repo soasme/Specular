@@ -2360,8 +2360,12 @@ def _without_verdict_lines(text: str) -> str:
 def _repro_files(cfg: ConfirmConfig, f: Finding) -> list[Path]:
     # The prompts name `repro/test_bug<ID>_*` relative to the work dir; a worker
     # in its finding directory may resolve that path there instead.
-    dirs = (cfg.ws.work_dir(cfg.name) / "repro", f.fdir / "repro")
-    return [p for d in dirs for p in d.glob(f"test_bug{f.id}_*") if p.is_file()]
+    work = cfg.ws.work_dir(cfg.name)
+    shared = [p for p in (work / "repro").glob(f"test_bug{f.id}_*") if p.is_file()]
+    longer = [d.name for d in (work / "confirmation").glob(f"{f.id}_*") if d.is_dir()]
+    # IDs may contain underscores: a shared test_bugMC-1_2_* belongs to MC-1_2, not MC-1.
+    shared = [p for p in shared if not any(p.name.startswith(f"test_bug{fid}_") for fid in longer)]
+    return shared + [p for p in (f.fdir / "repro").glob(f"test_bug{f.id}_*") if p.is_file()]
 
 
 def _validate_turn_output(f: Finding, status: str | None, text: str) -> str:
@@ -5643,6 +5647,26 @@ def _prior_report_catalog(cfg: ConfirmConfig) -> tuple[list[dict[str, Any]], lis
         catalog.append(data)
         outcomes.append(Outcome(finding, status, True, 0, body, rr, bug_no))
     return catalog, outcomes
+
+
+def drop_parallel_results(work_dir: Path) -> None:
+    """A newer legacy report replaces the parallel candidates and verdicts; repair would prefer them."""
+    spec = work_dir / "spec"
+    # An unfinished repair still has to match the verdict that opened its request.
+    if any((spec / f".repair-phase3-{marker}.json").exists() for marker in ("snapshot", "commit")):
+        return
+    for path in (spec / "candidates.json", spec / _CANDIDATE_CACHE):
+        path.unlink(missing_ok=True)
+    # The --confirm-first record binds these verdicts by digest; without them it no longer loads.
+    sealed: set[str] = set()
+    with contextlib.suppress(confirm_first.SealError):
+        record = confirm_first.load(work_dir)
+        sealed = set(record.ids) - set(record.incomplete)
+    root = work_dir / "confirmation"
+    if root.is_dir() and not root.is_symlink():
+        for fdir in root.iterdir():
+            if fdir.name not in sealed and fdir.is_dir() and not fdir.is_symlink():
+                (fdir / "verdict.json").unlink(missing_ok=True)
 
 
 def _save_imported_verdict(outcome: Outcome) -> None:

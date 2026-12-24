@@ -431,7 +431,7 @@ The budget covers TLC heap and direct memory only, so leave headroom for the OS 
 specular run mysys --artifact=/path/to/repo --checker=manyan
 ```
 
-To use another build (0.33 or later), put `manyan` in `lib/` under the [tool directory](#tool-and-data-directories). Specular checks `lib/` first, then its own Python environment, then `PATH`.
+To use another build (0.35.1 or later), put `manyan` in `lib/` under the [tool directory](#tool-and-data-directories). Specular checks `lib/` first, then its own Python environment, then `PATH`.
 
 The run uses `manyan` for model checks and simulation, including those launched through the TLC task tools. Resuming a run keeps its checker. Start a new run to switch checkers. Implementation trace validation still uses TLC. If Manyan is missing or rejects a check, Specular reports the error without switching engines.
 

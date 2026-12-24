@@ -1977,8 +1977,8 @@ def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
     targets = cfg.ws.targets if isinstance(cfg.ws, Workspace) else []
     names = {cfg.name, *(target.split("|", 1)[0].strip() for target in targets)}
     for name in sorted(filter(None, names)) if cfg.repo_dir else []:
-        exported = specs_export.target_specs_dir(Path(cfg.repo_dir), name).resolve()
-        if exported.is_relative_to(root):
+        destination = specs_export.target_specs_dir(Path(cfg.repo_dir), name)
+        if destination is not None and (exported := destination.resolve()).is_relative_to(root):
             folder = Path(re.sub(r"([*?\[\\])", r"\\\1", exported.relative_to(root).as_posix()))
             pathspec += [
                 f":(exclude,glob){(folder / f'*{suffix}').as_posix()}" for suffix in specs_export.SPEC_SUFFIXES

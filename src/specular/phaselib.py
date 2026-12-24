@@ -897,7 +897,7 @@ def _refresh_target_indexes(ws: Workspace, names: list[str]) -> None:
 
 
 def export_workspace_specs(ws: Workspace, name: str) -> None:
-    """Best-effort: a failed copy never affects phase results."""
+    """Copy the specs when SPECULAR_SPECS_DIR is set. Best-effort: a failed copy never affects phase results."""
     repo = ws.find_repo_dir(name)
     if not repo or not is_safe_target_name(name):
         return

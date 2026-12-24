@@ -154,10 +154,7 @@ def pipeline_checks(home, project, runtime):
     assert (latest / ".specular-output/modeling-brief.md").is_file()
     assert (latest / "source/logic.txt").read_text() == "original\n"
     assert not (latest / "source/.agents/skills/code-analysis").is_symlink()
-    patch = (latest / "changes.patch").read_text().splitlines()
-    specs = [f".specular/specs/sample/{name}.tla" for name in ("MC", "Trace", "base")]
-    assert [line for line in patch if line.startswith("diff --git ")] == [f"diff --git a/{s} b/{s}" for s in specs]
-    assert not Path(".specular").exists()
+    assert not (latest / "changes.patch").read_bytes()
     ci = home / "persistent ci"
     run(*options, "--ci-init", f"--ci-dir={ci}", "--artifact=.", "sample", timeout=120, **env)
     assert (ci / "current/model/spec/base.tla").read_text() == "fixture model\n"

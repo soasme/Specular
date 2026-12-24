@@ -534,7 +534,9 @@ class RunModelCheckTests(unittest.TestCase):
         self.assertEqual(rejected.returncode, 1)
         self.assertIn("-k 0", rejected.stdout)
 
-    def manyan_argv(self, *options: str, exit_code: int = 0, **settings: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    def manyan_argv(
+        self, *options: str, exit_code: int = 0, **settings: str
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         """Run the wrapper with a fake manyan that records its arguments."""
         (self.root / "lib/tla2tools.jar").unlink(missing_ok=True)
         shutil.copy2(self.bin / "java", self.bin / "manyan")

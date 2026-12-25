@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from specular.agent_config import PHASES
-from specular.ci_identity import check_key
+from specular.ci_identity import check_key, method_digest
 from specular.ci_phase import IncrementalPhase
 from specular.ci_workflow import CIPipeline, failure_result
 from specular.context_control import CONFIRMATION_REQUEST
@@ -42,6 +42,18 @@ class CIOptions(unittest.TestCase):
             },
         }
         self.config.write_text(json.dumps(self.document))
+
+    def test_java_replay_changes_invalidate_ci_results(self) -> None:
+        helper = self.root / "scripts/tlc/Replay.java"
+        helper.parent.mkdir(parents=True)
+        with mock.patch("specular.ci_identity.SPECULAR_ROOT", self.root):
+            self.addCleanup(method_digest.cache_clear)
+            helper.write_text("class Replay {}")
+            method_digest.cache_clear()
+            before = method_digest()
+            helper.write_text("class Replay { int version = 2; }")
+            method_digest.cache_clear()
+            self.assertNotEqual(before, method_digest())
 
     def test_ci_reuse_key_accounts_for_the_effective_agy_project(self) -> None:
         def key(*args: str, project_env: str = "") -> str:
@@ -85,11 +97,30 @@ class CIOptions(unittest.TestCase):
                 self.assertEqual(pipeline._summary_findings_enabled(), enabled)
                 self.assertTrue(pipeline.skip_classification)
 
+    def test_final_marker_is_read_from_the_saved_answer(self) -> None:
+        ws = Workspace(["project"], run_dir=self.root)
+        work = ws.work_dir("project")
+        work.mkdir(parents=True)
+        marker = f"SPECULAR_INCREMENTAL_COMPLETE {self.root.name}\n"
+        cases = (
+            # The log can end with a CLI warning after the agent finished.
+            (f"{marker}npm warn deprecated\n", marker, "ci-input.json"),  # accepted, then the next check
+            (marker, "Still waiting for TLC.\n", "did not report completion"),
+        )
+        for log, answer, expected in cases:
+            with self.subTest(answer=answer):
+                (work / "incremental.log").write_text(log)
+                (work / "incremental.last-message.txt").write_text(answer)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    IncrementalPhase().finalize_outputs(ws, ["project"], adapter=Path("claude-code.sh"), dry_run=False)
+                self.assertIn(expected, output.getvalue())
+
     def test_final_marker_cannot_skip_confirmation_repair_reconciliation(self) -> None:
         ws = Workspace(["project"], run_dir=self.root)
         work = ws.work_dir("project")
         (work / "spec").mkdir(parents=True)
-        (work / "incremental.log").write_text(f"SPECULAR_INCREMENTAL_COMPLETE {self.root.name}\n")
+        (work / "incremental.last-message.txt").write_text(f"SPECULAR_INCREMENTAL_COMPLETE {self.root.name}\n")
         (work / "spec/.repair-phase3-snapshot.json").write_text("{}")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):

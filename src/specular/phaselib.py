@@ -49,10 +49,12 @@ from specular import (
     rename_check,
     resumelib,
     runtime,
+    specs_export,
     stop_gate,
     tlc_tasks,
 )
 from specular.adapters.utils.event_stream import last_output_path
+from specular.adapters.utils.final_answer import last_message_path, read_answer
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
@@ -69,7 +71,13 @@ from specular.finding_reports import (
     without_severity_fields,
 )
 from specular.notes import notes_section
-from specular.output_index import BYOM_REPORT_FILENAME, PIPELINE_LOG_ENV, is_safe_target_name, write_target_index
+from specular.output_index import (
+    BYOM_REPORT_FILENAME,
+    PIPELINE_LOG_ENV,
+    duplicate_target_name,
+    is_safe_target_name,
+    write_target_index,
+)
 from specular.policy_recovery import Ladder, Step
 from specular.prompts import render
 from specular.resource_summary import (
@@ -273,7 +281,7 @@ def _policy_runtime_files(log_file: Path, *extra: Path) -> list[Path]:
     """Launcher-owned files of one agent turn that never show agent progress."""
     return [
         log_file,
-        _last_message_path(log_file),
+        last_message_path(log_file),
         log_file.with_suffix(".activity.jsonl"),
         log_file.with_suffix(".raw.json"),
         log_file.with_suffix(".usage.json"),
@@ -888,6 +896,22 @@ def _refresh_target_indexes(ws: Workspace, names: list[str]) -> None:
             print(f"WARNING: cannot update output index for {name}: {exc}", file=sys.stderr)
 
 
+def export_workspace_specs(ws: Workspace, name: str) -> None:
+    """Copy the specs when SPECULAR_SPECS_DIR is set. Best-effort: a failed copy never affects phase results."""
+    repo = ws.find_repo_dir(name)
+    if not repo or not is_safe_target_name(name):
+        return
+    try:
+        destination = specs_export.export_specs(
+            ws.work_dir(name) / "spec", Path(repo), name, private=ws.uses_private_source()
+        )
+    except (OSError, ValueError) as exc:
+        print(f"WARNING: cannot copy specs for {name} into its repository: {exc}", file=sys.stderr)
+        return
+    if destination is not None:
+        print(f"Specs for {name}: {destination}")
+
+
 def _pin_sandbox_config(env: MutableMapping[str, str], launch_cwd: Path) -> None:
     """Resolve sandbox configuration before an agent changes directory."""
     if not switch_on("SPECULAR_SANDBOX", env):
@@ -937,6 +961,7 @@ class Phase:
     artifact_rejection_message: str | None = None
     dry_prompt_flag = "--prompt"  # bug_classification's dry-run line shows --prompt-file
     next_phase_key: str | None = None  # consumer whose existing check() validates this handoff
+    handoff_inputs: tuple[str, ...] = ()
     yield_message = "Incremental conversation yielded to bug confirmation."  # context-control phases only
     # Whether a relaunch of an unfinished conversation (a CI confirmation
     # handoff or a manual attach) keeps the retry budgets it already spent.
@@ -955,6 +980,9 @@ class Phase:
     _agent = "claude-code"
 
     # ── per-phase hooks ──
+    def export_target_specs(self, ws: Workspace, name: str) -> None:
+        """Copy an accepted target's specs into its repository, after the phases that write them."""
+
     def parse_flag(self, arg: str, extra: dict[str, str | bool]) -> bool:
         """Consume a phase-specific flag into `extra`; return True if handled.
         Override for extra flags (e.g. validation --repair, confirmation
@@ -1490,10 +1518,18 @@ class Phase:
 
         ws = Workspace(targets, artifact=artifact, opts=extra)
         names = [self.target_name(t) for t in targets]
+        for name in names:
+            if not is_safe_target_name(name):
+                print(f"ERROR: unsafe target name: {name!r}")
+                return 1
         try:
             _activate_private_sources(ws, names)
         except SnapshotError as exc:
             print(f"ERROR: cannot restore private source: {exc}")
+            return 1
+        duplicate = duplicate_target_name(names)
+        if duplicate is not None:
+            print(f"ERROR: duplicate target name: {duplicate!r}")
             return 1
 
         phase_prefix = ("phase", self.key)
@@ -1885,6 +1921,7 @@ class Phase:
                     continue
                 if name in started_names:
                     published_names.add(name)
+                self.export_target_specs(ws, name)
 
             for name in sorted(started_names - published_names):
                 try:
@@ -1977,13 +2014,27 @@ class Phase:
         The consumer runs this same ``check()`` again when it starts. Checking
         both sides of a potentially long wait catches incomplete producer runs
         immediately without creating a second output-contract implementation.
+        ``check()`` only looks at paths, so the consumer's ``handoff_inputs``
+        must also not be empty here.
         """
         if dry_run or not names or self.next_phase_key is None:
             return []
         next_phase = PHASES[self.next_phase_key]
         print()
         print(f"Checking handoff to {self.next_phase_key}...")
-        return [(name, 1) for name in names if not next_phase.check(ws, [name])]
+        failures: list[tuple[str, int]] = []
+        for name in names:
+            if not next_phase.check(ws, [name]):
+                failures.append((name, 1))
+                continue
+            wd = ws.work_dir(name)
+            empty = [
+                r for r in next_phase.handoff_inputs if (wd / r).is_file() and not output_contract.has_content(wd / r)
+            ]
+            if empty:
+                print(f"  {name:<20} EMPTY {', '.join(empty)}")
+                failures.append((name, 1))
+        return failures
 
     def capture_output_integrity(
         self,
@@ -2117,7 +2168,7 @@ class Phase:
         attempt_files = (
             files["prompt"],
             files["log"],
-            _last_message_path(files["log"]),
+            last_message_path(files["log"]),
             activity_sidecar,
             files["log"].with_suffix(".raw.json"),
             files["log"].with_suffix(".usage.json"),
@@ -2216,7 +2267,7 @@ class Phase:
             _system_prompt_path(files["prompt"]),
             files["pid"],
             files["log"],
-            _last_message_path(files["log"]),
+            last_message_path(files["log"]),
             activity_sidecar,
             files["log"].with_suffix(".raw.json"),
             files["log"].with_suffix(".usage.json"),
@@ -2368,13 +2419,6 @@ def _checkpoint_tuning(adapter: Path, model: str | None, effort: str | None) -> 
     return forwarded_model, forwarded_effort
 
 
-def _last_message_path(log_file: Path) -> Path:
-    """Mirror the Codex adapter's bash `${log_file%.log}` derivation."""
-    raw = str(log_file)
-    stem = raw[:-4] if raw.endswith(".log") else raw
-    return Path(stem + ".last-message.txt")
-
-
 def run_agent_blocking(
     adapter: Path,
     prompt: str,
@@ -2468,13 +2512,12 @@ def run_agent_blocking(
     if before_launch is not None:
         before_launch()
     prompt_file.parent.mkdir(parents=True, exist_ok=True)
-    last_message_file = _last_message_path(log_file)
     resume_state = _resume_state_path(log_file)
     activity_file = log_file.with_suffix(".activity.jsonl")
     attempt_files = (
         prompt_file,
         log_file,
-        last_message_file,
+        last_message_path(log_file),
         activity_file,
         log_file.with_suffix(".raw.json"),
         log_file.with_suffix(".usage.json"),
@@ -2625,9 +2668,8 @@ def run_agent_blocking(
                 prompt_file.write_text(current_prompt)
                 with contextlib.suppress(OSError):
                     log_file.unlink()
-                if adapter.stem == "codex":
-                    with contextlib.suppress(OSError):
-                        last_message_file.unlink()
+                with contextlib.suppress(OSError):
+                    last_message_path(log_file).unlink()
 
                 usage_path = log_file.with_suffix(".usage.json")
                 _resource_note_agent(
@@ -2693,14 +2735,9 @@ def run_agent_blocking(
                     if not keep_tlc_tasks:
                         tlc_tasks.stop_owned_tasks(work_dir, log_file)
                 persist_cursor()
-                # Codex stdout is a complete CLI transcript, not the assistant's final
-                # response. The adapter keeps that transcript in `log_file` for
-                # diagnosis and asks `codex exec --output-last-message` for the response
-                # separately. A missing Codex sidecar is an incomplete turn; never
-                # reinterpret the CLI transcript as an assistant answer. Other
-                # adapters' log contract remains result-only.
-                result_file = last_message_file if adapter.stem == "codex" else log_file
-                text = result_file.read_text(errors="replace") if result_file.is_file() else ""
+                # A missing answer is an incomplete turn. Never read the log as one:
+                # it also lists the agent's tool calls and its notes between them.
+                text = read_answer(log_file)
                 # Resource runtime is target-level wall time. A Phase 4a target can
                 # have sibling turns running, so only outer target schedulers pause it.
                 transient_limit = _transient_resume_limit(rc, transient_resumes)
@@ -2877,6 +2914,7 @@ Write your outputs to:
 class SpecGenerationPhase(Phase):
     key = "spec_generation"
     next_phase_key = "harness_generation"
+    handoff_inputs = ("modeling-brief.md",)
     title = "Specular — Spec Generation Batch Runner"
     usage = r"""
 Batch launcher: spawn one agent per target system for TLA+ spec generation.
@@ -2936,6 +2974,9 @@ Prerequisites:
                 ok = False
             print(line)
         return ok
+
+    def export_target_specs(self, ws: Workspace, name: str) -> None:
+        export_workspace_specs(ws, name)
 
     def agent_files(self, ws: Workspace, name: str) -> AgentFiles:
         wd = ws.work_dir(name)
@@ -3035,6 +3076,7 @@ Expected files:
 class HarnessGenerationPhase(Phase):
     key = "harness_generation"
     next_phase_key = "spec_validation"
+    handoff_inputs = ("spec/base.tla", "spec/Trace.tla", "spec/instrumentation-spec.md")
     title = "Specular — Harness Generation (Phase 2.5)"
     usage = r"""
 Batch launcher: spawn one agent per target system for harness generation (Phase 2.5).
@@ -3285,7 +3327,7 @@ You are completing the Phase 4 final reports for **{name}**.
 
 ## Methodology
 
-Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For .bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate .bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, URLs, or Markdown links. Do not modify either confirmation file or any Status field. Specular adds your validated ratings to the public confirmed-bugs.md.
+Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For .bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Assign a three-tier Likelihood only to `REPRODUCED`; use `—` for every other status. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate .bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, likelihood ratings, URLs, or Markdown links. Do not modify either confirmation file or any Status field. Specular adds your validated ratings to the public confirmed-bugs.md.
 
 Do everything the skill specifies. Do not add, relax, or override any step here.
 """
@@ -3409,7 +3451,11 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                     except (OSError, UnicodeError):
                         issues.append(f"{report.name} unreadable")
                     else:
-                        issue = severity_report_issue(report_text, confirmed_text) if report_text.strip() else "empty"
+                        issue = (
+                            severity_report_issue(report_text, confirmed_text, require_likelihood=True)
+                            if report_text.strip()
+                            else "empty"
+                        )
                         if issue:
                             issues.append(f"{report.name} {issue}")
                             # Keep diagnostics out of the index of final reports.
@@ -3511,6 +3557,7 @@ Compare the supplied artifacts with the final workspace, explain what was reused
 class SpecValidationPhase(Phase):
     key = "spec_validation"
     next_phase_key = "bug_confirmation"
+    handoff_inputs = ("spec/base.tla", "spec/MC.tla", "spec/Trace.tla", "spec/instrumentation-spec.md")
     title = "Specular — Spec Validation Batch Runner"
     usage = r"""
 Batch launcher: spawn one agent per target system for spec validation.
@@ -3596,6 +3643,9 @@ Prerequisites:
             line += f"  traces OK ({n})" if n > 0 else "  traces WARN (0 ndjson files)"
             print(line)
         return ok
+
+    def export_target_specs(self, ws: Workspace, name: str) -> None:
+        export_workspace_specs(ws, name)
 
     def agent_files(self, ws: Workspace, name: str) -> AgentFiles:
         wd = ws.work_dir(name)
@@ -3690,6 +3740,7 @@ In `spec/findings.json`, set the top-level boolean `workflow_complete` to true o
 class BugConfirmationPhase(Phase):
     key = "bug_confirmation"
     next_phase_key = "bug_classification"
+    handoff_inputs = ("spec/bug-report.md", "modeling-brief.md")
     title = "Specular — Bug Confirmation Batch Runner"
     usage = r"""
 Bug confirmation for each target system. By DEFAULT this runs parallel
@@ -3942,6 +3993,9 @@ Prerequisites:
         raw = _read_safe_file(work, work / "confirmed-bugs.md")
         previous = snapshot[name]["reports"].get("confirmed-bugs.md")
         publish_confirmation(work, name, without_severity_fields(raw), previous_public=previous)
+        from specular.confirmlib import drop_parallel_results
+
+        drop_parallel_results(work)
 
     def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         # Legacy confirmation writes directly to the public fallback path.
@@ -4311,10 +4365,18 @@ Output:
 
         ws = Workspace(targets)
         names = [_trim(t) for t in targets]
+        for name in names:
+            if not is_safe_target_name(name):
+                print(f"ERROR: unsafe target name: {name!r}")
+                return 1
         try:
             _activate_private_sources(ws, names)
         except SnapshotError as exc:
             print(f"ERROR: cannot restore private source: {exc}")
+            return 1
+        duplicate = duplicate_target_name(names)
+        if duplicate is not None:
+            print(f"ERROR: duplicate target name: {duplicate!r}")
             return 1
 
         completed_prefix = ("review", phase)
@@ -4527,7 +4589,7 @@ Output:
         attempt_files = (
             prompt_file,
             log_file,
-            _last_message_path(log_file),
+            last_message_path(log_file),
             activity_log,
             log_file.with_suffix(".raw.json"),
             log_file.with_suffix(".usage.json"),
@@ -4633,7 +4695,7 @@ Output:
             log_file,
             pid_file,
             _system_prompt_path(prompt_file),
-            _last_message_path(log_file),
+            last_message_path(log_file),
             activity_log,
             log_file.with_suffix(".raw.json"),
             log_file.with_suffix(".usage.json"),

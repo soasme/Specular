@@ -55,6 +55,7 @@ from specular import (
     resumelib,
     rules,
     runtime,
+    specs_export,
 )
 from specular import quota as _quota
 from specular.adapters.utils.resume import SESSION_CHANGED_RC
@@ -75,6 +76,7 @@ from specular.output_index import (
     INDEX_FILENAME,
     PIPELINE_LOG_ENV,
     TargetOutput,
+    duplicate_target_name,
     is_safe_target_name,
     write_run_index,
     write_target_index,
@@ -107,6 +109,7 @@ from specular.snapshotlib import (
     SOURCE_MAP,
     SnapshotError,
     capture_changes,
+    check_source,
     clean_git_environment,
     load_sources,
     prepare_sources,
@@ -198,7 +201,7 @@ Options:
   --skip-harness         Skip harness generation (use existing harness/traces)
   --skip-validate        Skip validation
   --skip-confirmation    Skip Phase 4a bug confirmation
-  --skip-classification  Skip Phase 4b severity classification
+  --skip-classification  Skip Phase 4b severity and likelihood ratings
   --skip-repair-loop     Skip the confirmation back-edge repair loop (default: enabled)
   --confirm-first=MODE   Confirm the Phase 1 Scenarios before modeling. 'only' stops after their
                          confirmation and classification; 'continue' then runs Phases 2-3 unchanged and
@@ -811,6 +814,10 @@ class Pipeline:
         if not self.targets:
             self.targets.append(_logical_cwd().name)  # bash `basename "$PWD"` (logical)
         self._targets_given = targets_given
+        for name in self.extract_names():
+            if not is_safe_target_name(name):
+                print(f"ERROR: unsafe target name: {name!r}", file=sys.stderr)
+                return 1
         if self.findings_from is not None and len(self.targets) != 1:
             print("ERROR: --findings-from supports exactly one target", file=sys.stderr)
             return 1
@@ -831,6 +838,10 @@ class Pipeline:
         self._apply_confirm_first()
         if self.guidance_path is not None and len(self.targets) != 1:
             print("ERROR: --guidance supports exactly one target per run", file=sys.stderr)
+            return 1
+        duplicate = duplicate_target_name(self.extract_names())
+        if duplicate is not None:
+            print(f"ERROR: duplicate target name: {duplicate!r}", file=sys.stderr)
             return 1
         # order-independent: the two are contradictory however they arrive
         # (e.g. scheduler-injected --run-id + a --no-isolate from queue flags)
@@ -1342,6 +1353,7 @@ class Pipeline:
             # is also how runs from before these features behave.
             **({"rules": True} if rules.enabled() else {}),
             **({"notes": True} if notes.enabled() else {}),
+            **({"specs_dir": specs_export.setting()} if specs_export.setting() else {}),
             # Single-session-only switches (the strict output contract, the
             # delegation guidance) have no effect on phased runs, so only
             # single-session runs record them.
@@ -1382,6 +1394,22 @@ class Pipeline:
                     "keeps the same instructions"
                 )
 
+    def _restore_specs_dir(self, raw: dict[str, Any], *, allow_overrides: bool) -> None:
+        """Keep copying specs to the folder this run was created with, or keep not copying them."""
+        stored, current = raw.get("specs_dir", ""), specs_export.setting()
+        if not isinstance(stored, str):
+            raise resumelib.ResumeError("invalid stored specs folder")
+        if current == stored or (allow_overrides and current):
+            return  # --fresh-context may choose another folder
+        if stored:
+            os.environ[specs_export.SPECS_DIR_ENV] = stored  # inherited by every child process
+        else:
+            os.environ.pop(specs_export.SPECS_DIR_ENV)
+        self.resume_notices.append(
+            f"{specs_export.SPECS_DIR_ENV}: this run was created with {stored or 'no folder'}; "
+            f"keeping that instead of the current {current or 'unset value'}"
+        )
+
     def _restore_orchestration(self, raw: dict[str, Any]) -> None:
         # Runs created before single-session orchestration have no field: phased.
         stored = raw.get("orchestration", "phased")
@@ -1409,6 +1437,7 @@ class Pipeline:
         self.checker = stored_checker
         self._restore_orchestration(raw)
         self._restore_prompt_toggles(raw, allow_overrides=allow_overrides)
+        self._restore_specs_dir(raw, allow_overrides=allow_overrides)
         stored_ci_init = raw.get("ci_init", False)
         if not isinstance(stored_ci_init, bool):
             raise resumelib.ResumeError("invalid stored CI initialization mode")
@@ -1634,6 +1663,9 @@ class Pipeline:
                 raise resumelib.ResumeError("targets differ from this run; pass --fresh-context to change them")
         else:
             self.targets = list(stored_targets)
+        for name in self.extract_names():
+            if not is_safe_target_name(name):
+                raise resumelib.ResumeError(f"unsafe stored target name: {name!r}")
         if self.findings_from is not None and len(self.targets) != 1:
             raise resumelib.ResumeError("stored findings history requires exactly one target")
 
@@ -1649,6 +1681,9 @@ class Pipeline:
             self.guidance_path = Path(stored_guidance)
         if self.guidance_path is not None and len(self.targets) != 1:
             raise resumelib.ResumeError("stored guidance requires exactly one target")
+        duplicate = duplicate_target_name(self.extract_names())
+        if duplicate is not None:
+            raise resumelib.ResumeError(f"duplicate stored target name: {duplicate!r}")
 
         stored_byom = raw.get("byom")
         if stored_byom is not None and (not isinstance(stored_byom, str) or not Path(stored_byom).is_absolute()):
@@ -2821,10 +2856,20 @@ class Pipeline:
         if set(self._snapshot_sources) != set(names):
             raise SnapshotError("private source targets do not match this invocation")
         validate_snapshot_destinations(self.run_dir, tuple(self._snapshot_sources))
-        if self.dry_run:
-            log("[DRY RUN] would create a full private source copy")
-            return
-        snapshots = prepare_sources(self.run_dir, self._snapshot_sources)
+        try:
+            if self.dry_run:
+                if self._snapshot_paths:
+                    # A resumed run reads only its private copy, so the original may have changed or be gone.
+                    log("[DRY RUN] would reuse the full private source copy")
+                    return
+                for source in self._snapshot_sources.values():
+                    check_source(self.run_dir.resolve(), source.resolve())
+                log("[DRY RUN] would create a full private source copy")
+                return
+            snapshots = prepare_sources(self.run_dir, self._snapshot_sources)
+        except SnapshotError as exc:
+            log(f"ERROR: {exc}")
+            raise SystemExit(1) from None
         self._snapshot_paths = [snapshots[name].source for name in names]
         existing = [path for path in os.environ.get("SPECULAR_SANDBOX_EXTRA_WRITE", "").split(os.pathsep) if path]
         os.environ["SPECULAR_SANDBOX_EXTRA_WRITE"] = os.pathsep.join(
@@ -4209,7 +4254,7 @@ class Pipeline:
 
     def run_phase4b_classification(self) -> None:
         self._phase(
-            "PHASE 4b: BUG CLASSIFICATION (severity tier assignment)",
+            "PHASE 4b: BUG CLASSIFICATION (severity and likelihood)",
             "launch_bug_classification.sh",
             self._phase_args(self.extract_names(), with_artifact=False, phase="classify"),
         )

@@ -45,7 +45,8 @@ from typing import Any
 from urllib.parse import quote_from_bytes
 
 from specular import brief as modeling_brief
-from specular import confirm_first, persistent_findings, quota, resumelib, summary_view
+from specular import confirm_first, persistent_findings, quota, resumelib, specs_export, summary_view
+from specular.adapters.utils.final_answer import last_message_path, read_answer
 from specular.finding_reports import CLASSIFICATION, CONFIRMATION, record_path, unfenced, without_severity_fields
 from specular.notes import worker_notes_identity, worker_notes_section
 from specular.phaselib import (
@@ -324,7 +325,6 @@ def _lease_atomic_write(path: Path, value: dict[str, Any]) -> None:
 
 
 def _turn_result_file(
-    cfg: ConfirmConfig,
     f: Finding,
     turn_no: int,
     role: str,
@@ -336,8 +336,8 @@ def _turn_result_file(
     )
     for candidate_role in candidates:
         log = f.fdir / f"turn{turn_no:02d}_{candidate_role}.log"
-        result = log.with_name(f"{log.stem}.last-message.txt") if cfg.adapter.stem == "codex" else log
-        if result.is_file() and result.read_text(errors="replace") == text:
+        result = last_message_path(log)
+        if result.is_file() and read_answer(log) == text:
             return result
     # Unit embedders may replace the adapter primitive without creating its
     # normal result file. Keep one uniform durable result in that case.
@@ -351,7 +351,7 @@ def _persist_lease(cfg: ConfirmConfig, f: Finding, lease: _FindingLease) -> None
         return
     completed: list[dict[str, Any]] = []
     for (turn_no, role), item in sorted(lease.completed_turns.items()):
-        result_path = item.result_path or _turn_result_file(cfg, f, turn_no, role, item.text, lease)
+        result_path = item.result_path or _turn_result_file(f, turn_no, role, item.text, lease)
         try:
             relative = result_path.absolute().relative_to(f.fdir.absolute())
         except ValueError as exc:
@@ -1412,7 +1412,7 @@ def _accept_turn(
 ) -> None:
     """Commit a semantically accepted turn before making it non-resumable."""
     turn_cwd = str(Path(cwd).absolute()) if cwd is not None else None
-    result_path = _turn_result_file(cfg, f, turn_no, role, text, lease)
+    result_path = _turn_result_file(f, turn_no, role, text, lease)
     digest = hashlib.sha256(result_path.read_bytes()).hexdigest()
     lease.completed_turns[(turn_no, role)] = _CompletedTurn(
         _turn_prompt_digest(prompt),
@@ -1972,6 +1972,17 @@ def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
     if output_rel is not None and output_rel.parts:
         rel = output_rel.as_posix()
         pathspec += [f":(exclude){rel}", f":(exclude){rel}/**"]
+    # Exported specs are Specular output too: rewriting them must not drop cached verdicts.
+    # Targets of a batch can share a repository, so leave out each one's folder.
+    targets = cfg.ws.targets if isinstance(cfg.ws, Workspace) else []
+    names = {cfg.name, *(target.split("|", 1)[0].strip() for target in targets)}
+    for name in sorted(filter(None, names)) if cfg.repo_dir else []:
+        destination = specs_export.target_specs_dir(Path(cfg.repo_dir), name)
+        if destination is not None and (exported := destination.resolve()).is_relative_to(root):
+            folder = Path(re.sub(r"([*?\[\\])", r"\\\1", exported.relative_to(root).as_posix()))
+            pathspec += [
+                f":(exclude,glob){(folder / f'*{suffix}').as_posix()}" for suffix in specs_export.SPEC_SUFFIXES
+            ]
     return pathspec
 
 
@@ -2349,8 +2360,12 @@ def _without_verdict_lines(text: str) -> str:
 def _repro_files(cfg: ConfirmConfig, f: Finding) -> list[Path]:
     # The prompts name `repro/test_bug<ID>_*` relative to the work dir; a worker
     # in its finding directory may resolve that path there instead.
-    dirs = (cfg.ws.work_dir(cfg.name) / "repro", f.fdir / "repro")
-    return [p for d in dirs for p in d.glob(f"test_bug{f.id}_*") if p.is_file()]
+    work = cfg.ws.work_dir(cfg.name)
+    shared = [p for p in (work / "repro").glob(f"test_bug{f.id}_*") if p.is_file()]
+    longer = [d.name for d in (work / "confirmation").glob(f"{f.id}_*") if d.is_dir()]
+    # IDs may contain underscores: a shared test_bugMC-1_2_* belongs to MC-1_2, not MC-1.
+    shared = [p for p in shared if not any(p.name.startswith(f"test_bug{fid}_") for fid in longer)]
+    return shared + [p for p in (f.fdir / "repro").glob(f"test_bug{f.id}_*") if p.is_file()]
 
 
 def _validate_turn_output(f: Finding, status: str | None, text: str) -> str:
@@ -5632,6 +5647,26 @@ def _prior_report_catalog(cfg: ConfirmConfig) -> tuple[list[dict[str, Any]], lis
         catalog.append(data)
         outcomes.append(Outcome(finding, status, True, 0, body, rr, bug_no))
     return catalog, outcomes
+
+
+def drop_parallel_results(work_dir: Path) -> None:
+    """A newer legacy report replaces the parallel candidates and verdicts; repair would prefer them."""
+    spec = work_dir / "spec"
+    # An unfinished repair still has to match the verdict that opened its request.
+    if any((spec / f".repair-phase3-{marker}.json").exists() for marker in ("snapshot", "commit")):
+        return
+    for path in (spec / "candidates.json", spec / _CANDIDATE_CACHE):
+        path.unlink(missing_ok=True)
+    # The --confirm-first record binds these verdicts by digest; without them it no longer loads.
+    sealed: set[str] = set()
+    with contextlib.suppress(confirm_first.SealError):
+        record = confirm_first.load(work_dir)
+        sealed = set(record.ids) - set(record.incomplete)
+    root = work_dir / "confirmation"
+    if root.is_dir() and not root.is_symlink():
+        for fdir in root.iterdir():
+            if fdir.name not in sealed and fdir.is_dir() and not fdir.is_symlink():
+                (fdir / "verdict.json").unlink(missing_ok=True)
 
 
 def _save_imported_verdict(outcome: Outcome) -> None:

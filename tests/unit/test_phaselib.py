@@ -540,6 +540,15 @@ class TestCheckOnly(PhaseCase):
                 self.assertNotIn("[DRY RUN]", out)
                 self.assertFalse((self.work_dir() / "index.md").exists())
 
+    def test_each_phase_rejects_duplicate_target_names(self) -> None:
+        for spec in PHASES:
+            with self.subTest(phase=spec["key"]):
+                self.seed(spec["inputs"])
+                args = ["--check", *([self.artifact_flag()] if spec["artifact"] else []), NAME, NAME.upper()]
+                rc, out = self.run_phase(spec["key"], args)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"ERROR: duplicate target name: {NAME.upper()!r}", out)
+
     def test_each_artifact_phase_expands_home_directory(self) -> None:
         home = self.tmp()
         repo = home / "cass-operator"
@@ -554,6 +563,18 @@ class TestCheckOnly(PhaseCase):
                 rc, out = self.run_phase(spec["key"], ["--check", "--artifact=~/cass-operator", NAME])
                 self.assertEqual(rc, 0, out)
                 self.assertIn(spec["ok"], out)
+
+    def test_each_phase_rejects_unsafe_target_names(self) -> None:
+        outside = self.tmp() / "outside"
+        for spec in PHASES:
+            for target in ("../escape", "a/b", str(outside)):
+                with self.subTest(phase=spec["key"], target=target):
+                    args = ["--check", *([self.artifact_flag()] if spec["artifact"] else []), target]
+                    rc, out = self.run_phase(spec["key"], args)
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn(f"ERROR: unsafe target name: {target!r}", out)
+        self.assertFalse(outside.exists())
+        self.assertFalse((self.run_dir.parent / "escape").exists())
 
     def test_validation_check_remains_a_shallow_preflight(self) -> None:
         spec_dir = self.work_dir() / "spec"
@@ -710,6 +731,8 @@ class TestDryRunCommand(PhaseCase):
         self.assertIn("## Findings", guide)
         self.assertIn("## Validation limits", guide)
         self.assertIn("Do not include Severity labels", guide)
+        self.assertIn("## Likelihood rubric", guide)
+        self.assertIn("Assign a three-tier Likelihood only to `REPRODUCED`", body)
         self.assertIn("Do not include internal reproduction tiers or levels", guide)
         self.assertIn("Do not include URLs, Markdown links", guide)
 
@@ -1196,7 +1219,7 @@ class TestRulePinning(PhaseCase):
     def test_blocking_turn_pins_rules_on_every_invocation(self) -> None:
         self.write_adapter(
             'if [ "$attempt" -eq 1 ]; then printf "session-1\\n" > "$resume"; exit 74; fi\n'
-            'printf "answer\\n" > "$log"\n'
+            'printf "answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         prompt_file = self.captures / "turn.prompt.md"
 
@@ -1222,7 +1245,7 @@ class TestRulePinning(PhaseCase):
 
     def test_blocking_turn_without_rules_keeps_legacy_argv(self) -> None:
         self.set_env("SPECULAR_RULES", "off")
-        self.write_adapter('printf "answer\\n" > "$log"\n')
+        self.write_adapter('printf "answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n')
         prompt_file = self.captures / "turn.prompt.md"
 
         rc, _ = phaselib.run_agent_blocking(
@@ -1528,6 +1551,39 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("MISSING modeling-brief.md", out)
         self.assertIn("Handoff validation failures:", out)
 
+    def test_zero_adapter_exit_with_empty_brief_fails_the_analysis_handoff(self) -> None:
+        self.write_adapter('printf "\\n" > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+
+        rc, out = self.run_analysis()
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn("EMPTY modeling-brief.md", out)
+        self.assertIn(f"FAILED  {NAME}: next-phase prerequisites not met", out)
+
+    def test_each_handoff_rejects_an_empty_input(self) -> None:
+        ws = phaselib.Workspace([NAME], artifact=str(self.tmp()))
+        for producer in phaselib.PHASES.values():
+            consumer = phaselib.PHASES.get(producer.next_phase_key or "")
+            if consumer is None or not consumer.handoff_inputs:
+                continue
+            for rel in consumer.handoff_inputs:
+                with self.subTest(handoff=consumer.key, empty=rel), contextlib.redirect_stdout(io.StringIO()):
+                    self.seed(list(consumer.handoff_inputs))
+                    self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [])
+                    (self.work_dir() / rel).write_text(" \n")
+                    self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [(NAME, 1)])
+
+    def test_review_rejects_unsafe_target_name_before_launch(self) -> None:
+        outside = self.tmp() / "outside"
+        self.write_adapter('touch "$0.ran"\n')
+
+        rc, out = self.run_phase("review", ["analysis", f"--agent={self.adapter.stem}", str(outside)])
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR: unsafe target name: {str(outside)!r}", out)
+        self.assertFalse(Path(f"{self.adapter}.ran").exists())
+        self.assertFalse(outside.exists())
+
     def test_disabled_skill_does_not_claim_a_session_or_archive_outputs(self) -> None:
         self.adapter = self.adapter.with_name("codex.sh")
         self.write_adapter('printf brief > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
@@ -1645,6 +1701,15 @@ class TestHandoffGate(PhaseCase):
 
         self.assertEqual(rc, 9, out)
         self.assertEqual(calls, [["passed"]])
+
+    def test_review_rejects_duplicate_target_names_before_launch(self) -> None:
+        self.write_adapter('touch "$0.ran"\n')
+
+        rc, out = self.run_phase("review", ["analysis", f"--agent={self.adapter.stem}", NAME, NAME])
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR: duplicate target name: {NAME!r}", out)
+        self.assertFalse(Path(f"{self.adapter}.ran").exists())
 
     def test_handoff_failures_are_attributed_per_target(self) -> None:
         self.write_adapter(
@@ -2383,7 +2448,7 @@ class TestBugClassificationOutputs(PhaseCase):
         EMPTY_SEVERITY.replace("Total entries: 0", "Total entries: 1")
         .replace("Reproduced bugs: 0", "Reproduced bugs: 1")
         .replace("High: 0", "High: 1")
-        + "| 1 | MC-1 | REPRODUCED | High | A delayed response causes one request to fail. |\n"
+        + "| 1 | MC-1 | REPRODUCED | High | A delayed response causes one request to fail. | Medium | Needs a slow peer. |\n"
     )
     FINDINGS = (
         "No impact-bearing findings were recorded.\n\n"
@@ -2465,13 +2530,14 @@ class TestBugClassificationOutputs(PhaseCase):
         link = "[Bug 1](confirmed-bugs.md#bug-1-requests-time-out)"
         report = (self.work_dir() / "confirmed-bugs.md").read_text()
         self.assertIn("[Bug 1](#bug-1-requests-time-out)", report)
-        self.assertIn("| Requests time out | Public API | High |", report)
+        self.assertIn("| Requests time out | Public API | High | Medium |", report)
+        self.assertIn("**Likelihood** · Medium · Needs a slow peer.", report)
         self.assertNotIn("Low", report)
         self.assertIn("five nodes required", report)
         self.assertIn("| Public API | 1/5 |", report)
         self.assertFalse((self.work_dir() / "bug-severity.md").exists())
         self.assertIn(
-            f"| {link} | High | Requests time out | Public API |",
+            f"| {link} | High | Medium | Requests time out | Public API |",
             (self.work_dir() / "summary.md").read_text(),
         )
         self.assertEqual((self.work_dir() / ".confirmed-bugs.md").read_text(), confirmed)
@@ -2534,6 +2600,8 @@ class TestBugClassificationOutputs(PhaseCase):
             "## Summary\n\n## Per-entry classification\n",
             self.ONE_HIGH,
             self.SEVERITY.replace("Low: 0", "Low: 1"),
+            # A new classification must rate likelihood, even with no entries.
+            self.SEVERITY.replace(" Likelihood | Conditions |", "").replace("------------|------------|", ""),
         ):
             with self.subTest(bad=bad):
                 self.write_adapter(self.write_output("bug-severity.md", bad))
@@ -2556,17 +2624,19 @@ class TestBugClassificationOutputs(PhaseCase):
         self.assertFalse((self.work_dir() / "bug-severity.md").exists())
 
     def test_rating_in_summary_is_omitted_without_failing_classification(self) -> None:
-        self.write_adapter(
-            self.write_output("bug-severity.md", self.SEVERITY)
-            + self.write_output(
-                ".summary-findings.md",
-                self.FINDINGS.replace("Other dispositions", "Severity: High. Other dispositions"),
-            )
-        )
-        rc, out = self.run_classification()
-        self.assertEqual(rc, 0, out)
-        self.assertIn("contains a severity rating", out)
-        self.assertNotIn("Severity: High", (self.work_dir() / "summary.md").read_text())
+        for rating in ("Severity: High", "Likelihood: Low"):
+            with self.subTest(rating=rating):
+                self.write_adapter(
+                    self.write_output("bug-severity.md", self.SEVERITY)
+                    + self.write_output(
+                        ".summary-findings.md",
+                        self.FINDINGS.replace("Other dispositions", f"{rating}. Other dispositions"),
+                    )
+                )
+                rc, out = self.run_classification()
+                self.assertEqual(rc, 0, out)
+                self.assertIn("contains a severity or likelihood rating", out)
+                self.assertNotIn(rating, (self.work_dir() / "summary.md").read_text())
 
     def test_requires_severity_output(self) -> None:
         self.seed_complete_summary()
@@ -3241,6 +3311,38 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
         self.assertEqual(rc, 0, out)
         self.assertFalse((self.work_dir() / "spec" / "repair-requests").exists())
 
+    def test_legacy_report_replaces_parallel_candidates_and_verdicts(self) -> None:
+        candidates = self.work_dir() / "spec" / "candidates.json"
+        candidates.parent.mkdir(parents=True, exist_ok=True)
+        candidates.write_text('{"findings": []}\n')
+        verdict = self.work_dir() / "confirmation" / "MC-1" / "verdict.json"
+        verdict.parent.mkdir(parents=True)
+        verdict.write_text("{}\n")
+        self._legacy_fixture(
+            "# Confirmed Bugs — footest\n\n"
+            "| Bug | Finding | Status |\n"
+            "|---|---|---|\n"
+            "| 1 | MC-1 | FALSE POSITIVE |\n\n"
+            "## Bug 1: one\n\n"
+            "- **Finding ID**: MC-1\n"
+            "- **Status**: FALSE POSITIVE\n"
+        )
+        self.set_env("LEGACY_NO_RR", "1")
+        self.set_env("LEGACY_ADAPTER_RC", "1")
+
+        rc, out = self._run_legacy()
+
+        self.assertNotEqual(rc, 0, out)
+        self.assertTrue(candidates.is_file())
+        self.assertTrue(verdict.is_file())
+
+        self.set_env("LEGACY_ADAPTER_RC", "0")
+        rc, out = self._run_legacy()
+
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(candidates.exists())
+        self.assertFalse(verdict.exists())
+
     def test_legacy_preflight_migrates_old_rr_before_zero_pending_report_overwrite(self) -> None:
         from specular import confirmlib
 
@@ -3387,7 +3489,7 @@ class TestRunAgentBlocking(PhaseCase):
         adapter.write_text(
             "#!/bin/sh\n"
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
-            'printf "done\\n" > "$log"\n'
+            'printf "done\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
             "usage=${log%.log}.usage.json\n"
             "printf '%s\\n' "
             '\'{"agent":"fake","total_cost_usd":0,"usage":{"total_tokens":0,'
@@ -3433,7 +3535,7 @@ class TestRunAgentBlocking(PhaseCase):
             'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
             "usage=${log%.log}.usage.json\n"
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'if [ "$attempt" -eq 1 ]; then\n'
             "  printf '%s\\n' "
             '\'{"session_id":"claude-turn","total_cost_usd":0.001784,'
@@ -3503,7 +3605,7 @@ class TestRunAgentBlocking(PhaseCase):
             "probe_rc=$?\n"
             f'printf "%s\\n%s\\n%s\\n%s\\n" "$probe_rc" "${{GIT_DIR-unset}}" '
             f'"$GIT_SSH_COMMAND" "$GIT_CEILING_DIRECTORIES" > "{capture}"\n'
-            'printf "done\\n" > "$log"\n'
+            'printf "done\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("SPECULAR_SOURCE_SNAPSHOT", "1")
@@ -3542,7 +3644,7 @@ class TestRunAgentBlocking(PhaseCase):
             'for arg do case "$arg" in --prompt-file=*) prompt=${arg#*=} ;; --log=*) log=${arg#*=} ;; esac; done\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
             '[ "$attempt" -gt 2 ] || exit 76\n'
-            'printf "continued\\n" > "$log"\n'
+            'printf "continued\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("COUNT_FILE", str(count))
@@ -3997,7 +4099,7 @@ class TestRunAgentBlocking(PhaseCase):
             "  exit 74\n"
             "fi\n"
             '[ "$(cat "$resume")" = "blocking-session-456" ]\n'
-            'printf "continued answer\\n" > "$log"\n'
+            'printf "continued answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("COUNT_FILE", str(count))
@@ -4037,7 +4139,7 @@ class TestRunAgentBlocking(PhaseCase):
             'printf x >> "$COUNT_FILE"\n'
             'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             "set -- $ADAPTER_CODES\n"
             "shift $((attempt - 1))\n"
             'exit "${1:-99}"\n'
@@ -4095,7 +4197,7 @@ class TestRunAgentBlocking(PhaseCase):
             "esac; done\n"
             'if [ ! -f "$resume" ]; then printf "conv-stall-session\\n" > "$resume"; fi\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             f'if [ "$attempt" -eq 1 ]; then exit {STALL_TIMEOUT_RC}; fi\n'
             "exit 0\n"
         )
@@ -4191,7 +4293,7 @@ class TestRunAgentBlocking(PhaseCase):
             '[ "$(cat "$resume")" = "shared-session-789" ]\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
             'cat "$resume" >> "$CAPTURE_DIR/sessions"\n'
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'case "$attempt" in\n'
             "  1) exit 74 ;;\n"
             "  2) exit 76 ;;\n"
@@ -4265,7 +4367,7 @@ class TestRunAgentBlocking(PhaseCase):
             "esac; done\n"
             'if [ ! -f "$resume" ]; then printf "manual-session\n" > "$resume"; fi\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
-            'printf "attempt-%s\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'case "$attempt" in\n'
             "  1) exit 74 ;;\n"
             "  2) exit 76 ;;\n"
@@ -4488,34 +4590,26 @@ class TestRunAgentBlocking(PhaseCase):
         self.assertEqual(text, "VERDICT: REPRODUCED\n")
         self.assertEqual(log_file.read_text(), "Codex CLI transcript\ncommand output\n")
 
-    def test_codex_missing_final_message_does_not_return_transcript(self) -> None:
-        adapter = self.tmp() / "codex.sh"
-        adapter.write_text("#!/bin/sh\nexit 0\n")
-        adapter.chmod(0o755)
-        prompt_file = self.tmp() / "prompt.md"
-        log_file = self.tmp() / "turn.log"
-
-        class _Result:
-            returncode = 0
-
-        def fake_run(_cmd: list[str], **_kwargs: Any) -> _Result:
-            log_file.write_text("successful CLI transcript without a final-message sidecar\n")
-            return _Result()
-
-        with mock.patch("specular.phaselib.subprocess.Popen", _completed_turn(fake_run)):
-            rc, text = phaselib.run_agent_blocking(
-                adapter,
-                "prompt body",
-                prompt_file,
-                log_file,
-                phase_key="bug_confirmation",
-                work_dir=self.work_dir(),
-                claude_alias="profile",
-            )
-
-        self.assertEqual(rc, 0)
-        self.assertEqual(text, "")
-        self.assertIn("successful CLI transcript", log_file.read_text())
+    def test_missing_final_message_never_returns_the_log(self) -> None:
+        for agent in ("claude-code", "codex"):
+            with self.subTest(agent=agent):
+                base = self.tmp()
+                log_file = base / "turn.log"
+                (base / "turn.last-message.txt").write_text("answer of an earlier turn\n")
+                adapter = base / f"{agent}.sh"
+                adapter.write_text(f"#!/bin/sh\nprintf 'running ls\\nVERDICT: MASKED\\n' > '{log_file}'\n")
+                adapter.chmod(0o755)
+                rc, text = phaselib.run_agent_blocking(
+                    adapter,
+                    "prompt body",
+                    base / "prompt.md",
+                    log_file,
+                    phase_key="bug_confirmation",
+                    work_dir=self.work_dir(),
+                    claude_alias="profile",
+                )
+                self.assertEqual((rc, text), (0, ""))
+                self.assertIn("VERDICT: MASKED", log_file.read_text())
 
     def test_codex_non_log_suffix_uses_bash_compatible_sidecar(self) -> None:
         adapter = self.tmp() / "codex.sh"

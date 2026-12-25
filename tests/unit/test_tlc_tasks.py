@@ -27,6 +27,7 @@ from adapters import harness
 from specular import context_runner, phaselib
 from specular import tlc_resources as resources
 from specular import tlc_tasks as tasks
+from specular.adapters.utils.final_answer import last_message_path
 from specular.adapters.utils.resume import capture_session_id
 
 
@@ -80,8 +81,9 @@ def start_args(runtime: wrappers.RunModelCheckTests) -> dict[str, Any]:
     }
 
 
-def wait_until(predicate: Any, timeout: float = 10) -> None:
-    deadline = time.monotonic() + timeout
+def wait_until(predicate: Any) -> None:
+    # Returns as soon as the state is reached; slow CI machines need the margin.
+    deadline = time.monotonic() + 60
     while not predicate():
         assert time.monotonic() < deadline, "managed task did not reach the expected state"
         time.sleep(0.02)
@@ -168,7 +170,8 @@ def managed_job(
 
 
 @pytest.mark.parametrize("cleanup", ["stop-owned", "launcher-exit", "none"])
-@pytest.mark.parametrize("deadline", ["0", "1"])
+# In minutes, and longer than wait_until: TLC's own time limit must not hide a missed cleanup.
+@pytest.mark.parametrize("deadline", ["0", "10"])
 @pytest.mark.parametrize("real_tlc", [False, True])
 def test_hard_worker_loss_stops_tlc_without_worker_cleanup(
     runtime: wrappers.RunModelCheckTests,
@@ -210,10 +213,55 @@ def test_managed_cleanup_escalates_for_tlc_that_ignores_sigterm(
         ledger = next((runtime.root / "resources").glob("*/ledger.json"))
         token = next(iter(json.loads(ledger.read_text())["reservations"]))
         assert resources._reservation_is_live(ledger.parent, token)
-        wait_until(lambda: not process.running(), timeout=12)
+        wait_until(lambda: not process.running())
         if not kill_worker:
             wait_until(lambda: (path / "result.json").exists())
         assert tasks.status(task_id)["status"] == "interrupted"
+
+
+def stubborn_java(runtime: wrappers.RunModelCheckTests) -> Path:
+    java_pid = runtime.work / "java.pid"
+    (runtime.bin / "java").write_text(
+        '#!/bin/sh\nif [ "${1##*/}" = PrintAvailableProcessors.java ]; then echo 1; exit 0; fi\n'
+        f"trap '' TERM\necho $$ > '{java_pid}.tmp' && mv '{java_pid}.tmp' '{java_pid}'\nexec sleep 60\n"
+    )
+    return java_pid
+
+
+@pytest.mark.parametrize(("managed", "watchdog_dies"), [(False, False), (True, False), (False, True)])
+def test_wrapper_stops_tlc_that_ignores_sigterm(
+    runtime: wrappers.RunModelCheckTests, managed: bool, watchdog_dies: bool
+) -> None:
+    if watchdog_dies:
+        guard = runtime.root / "src/specular/tlc_resources.py"
+        source = guard.read_text()
+        assert source.count("time.sleep(seconds)") == 1
+        guard.write_text(source.replace("time.sleep(seconds)", "time.sleep(1)\n        raise SystemExit(3)"))
+    with managed_wrapper(runtime) as (env, _stop, _worker):
+        java_pid = stubborn_java(runtime)
+        if not managed:
+            env = {key: value for key, value in env.items() if not key.startswith("SPECULAR_TLC_TOOL_")}
+        wrapper = subprocess.Popen(
+            [str(runtime.root / "scripts/tlc/run_model_check.sh"), *runtime.wrapper_args("stubborn.log")]
+            + (["-t", "1"] if watchdog_dies else []),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(int(env["SPECULAR_TLC_TOOL_LIFELINE_FD"]),) if managed else (),
+        )
+        try:
+            wait_until(java_pid.exists)
+            if not watchdog_dies:
+                os.kill(wrapper.pid, signal.SIGTERM)
+            rc = wrapper.wait(timeout=30)
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(wrapper.pid, signal.SIGKILL)
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(java_pid.read_text()), signal.SIGKILL)
+    assert rc == 2 if watchdog_dies else rc != 0
+    ledger = json.loads(next((runtime.root / "resources").glob("*/ledger.json")).read_text())
+    assert ledger["reservations"] == {}
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses /proc to locate the guard and wrapper")
@@ -221,7 +269,7 @@ def test_managed_cleanup_escalates_for_tlc_that_ignores_sigterm(
 def test_managed_job_survives_loss_of_one_cleanup_process(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch, lost: str
 ) -> None:
-    with managed_job(runtime, monkeypatch, deadline="1" if lost == "watchdog" else "0") as job:
+    with managed_job(runtime, monkeypatch, deadline="10" if lost == "watchdog" else "0") as job:
         _task_id, _path, _worker_pid, process, control = job
         wrapper_pid = int(Path(f"/proc/{process.pid}/stat").read_text().rpartition(")")[2].split()[1])
         victim = wrapper_pid if lost == "wrapper" else int((control / "lifeline.pid").read_text())
@@ -390,16 +438,48 @@ def test_deadline_waits_for_a_watchdog_that_already_fired(runtime: wrappers.RunM
     assert result.returncode == 124, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("managed", [False, True])
+def test_deadline_kills_tlc_that_ignores_sigterm(runtime: wrappers.RunModelCheckTests, managed: bool) -> None:
+    wrapper = runtime.root / "scripts/tlc/run_model_check.sh"
+    wrapper.write_text(wrapper.read_text().replace("TIMEOUT_MINUTES * 60", "TIMEOUT_MINUTES * 1"))
+    java_pid = runtime.work / "java.pid"
+    with managed_wrapper(runtime) as (env, _stop, _worker):
+        (runtime.bin / "java").write_text(
+            '#!/bin/sh\nif [ "${1##*/}" = PrintAvailableProcessors.java ]; then echo 1; exit 0; fi\n'
+            f"echo $$ > '{java_pid}'\ntrap '' TERM\nexec sleep 60\n"
+        )
+        if not managed:
+            env = {key: value for key, value in env.items() if not key.startswith("SPECULAR_TLC_TOOL_")}
+        try:
+            result = subprocess.run(
+                [str(wrapper), *runtime.wrapper_args("stubborn.log"), "-t", "1"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                pass_fds=(int(env["SPECULAR_TLC_TOOL_LIFELINE_FD"]),) if managed else (),
+            )
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(java_pid.read_text()), signal.SIGKILL)
+    assert result.returncode == 124, result.stdout + result.stderr
+    ledger = json.loads(next((runtime.root / "resources").glob("*/ledger.json")).read_text())
+    assert ledger["reservations"] == {}
+
+
+def use_fixture_worker(runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Use the fixture's wrapper even if real checker binaries are installed.
+    for filename in ("__init__.py", "context_control.py", "layout.py", "tlc_tasks.py"):
+        shutil.copy2(tasks.ROOT / "src/specular" / filename, runtime.root / "src/specular" / filename)
+    monkeypatch.setattr(tasks, "__file__", str(runtime.root / "src/specular/tlc_tasks.py"))
+
+
 @pytest.mark.parametrize("deadline", ["0", "1"])
 @pytest.mark.parametrize("portable", [False, True])
 def test_idle_managed_job_does_not_spawn_ps(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch, deadline: str, portable: bool
 ) -> None:
-    # Spawn the worker from the fixture too, so an installed TLC jar cannot
-    # make it bypass the modified guard below.
-    for filename in ("__init__.py", "context_control.py", "layout.py", "tlc_tasks.py"):
-        shutil.copy2(tasks.ROOT / "src/specular" / filename, runtime.root / "src/specular" / filename)
-    monkeypatch.setattr(tasks, "__file__", str(runtime.root / "src/specular/tlc_tasks.py"))
+    use_fixture_worker(runtime, monkeypatch)
     if portable:
         guard = runtime.root / "src/specular/tlc_resources.py"
         source = guard.read_text().replace('Path(f"/proc/{pid}/stat")', 'Path(f"/absent-proc/{pid}/stat")')
@@ -534,6 +614,48 @@ async def test_admission_failure_surfaces_launcher_evidence(runtime: wrappers.Ru
     result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
     assert result["exit_code"] == 2
     assert "rejected" in Path(result["launcher_log_path"]).read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matches", [True, False])
+async def test_task_only_reports_a_replay_warning_on_failure(
+    runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch, matches: bool
+) -> None:
+    use_fixture_worker(runtime, monkeypatch)
+    runtime.install_trace_checker()
+    shutil.copy(runtime.bin / "warpspec", runtime.bin / "java")
+    trace = '{"counterexample":{"state":[[1,{"x":0}]]}}'
+    monkeypatch.setenv("SPECULAR_TLC_BACKEND", "warpspec")
+    monkeypatch.setenv("CANDIDATE", trace)
+    monkeypatch.setenv("REPLAY", trace if matches else trace.replace("0", "1"))
+    started = await tasks.start_tlc(**start_args(runtime))
+    result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
+    assert result["exit_code"] == 12
+    assert runtime.java_log.read_text() == "replayed"
+    if matches:
+        assert "replay_warning" not in result
+    else:
+        assert "JSON trace differs" in result["replay_warning"]
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_task_stops_the_replay(
+    runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_fixture_worker(runtime, monkeypatch)
+    runtime.install_trace_checker()
+    monkeypatch.setenv("SPECULAR_TLC_BACKEND", "warpspec")
+    monkeypatch.setenv("CANDIDATE", '{"counterexample":{"state":[[1,{"x":0}]]}}')
+    marker = runtime.work / "replay.pid"
+    (runtime.bin / "java").write_text(f"#!/bin/sh\necho $$ > '{marker}'\nexec sleep 60\n")
+    started = await tasks.start_tlc(**start_args(runtime))
+    wait_until(lambda: marker.exists() and marker.stat().st_size > 0)
+    pid = int(marker.read_text())
+    tasks.stop_owned_tasks(runtime.work, runtime.work / "agent.log")
+    result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
+    assert result["status"] == "interrupted"
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 @pytest.mark.asyncio
@@ -779,7 +901,7 @@ def test_blocking_phase_registers_tools_automatically(
         " assert not _lock_is_held(Path(previous.read_text()))\n"
         f"elif {retry!r}:\n"
         " previous.write_text(str(lock)); sys.exit(74)\n"
-        f"Path({str(log)!r}).write_text('tools available')\n"
+        f"Path({str(last_message_path(log))!r}).write_text('tools available')\n"
     )
     adapter.chmod(0o755)
     rc, text = phaselib.run_agent_blocking(

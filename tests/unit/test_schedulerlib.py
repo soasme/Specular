@@ -239,6 +239,18 @@ class TestLoadQueue(Base):
                 self.assertEqual(cm.exception.code, 1)
                 self.assertEqual(s.lines[-1], f"Queue line 3: scheduler-reserved flag {flag}")
 
+    def test_unsafe_target_name_rejected(self) -> None:
+        for name in ("../escape", "a/b", "/abs/path", ".."):
+            with self.subTest(name=name):
+                s = self.sched()
+                qf = self.tmp() / "tasks.queue"
+                qf.write_text(f"ok|g/h|Go|r\n{name}|g/h|Go|r\n")
+                s.queue_file = str(qf)
+                with self.assertRaises(SystemExit) as cm:
+                    s.load_queue()
+                self.assertEqual(cm.exception.code, 1)
+                self.assertEqual(s.lines[-1], f"Queue line 2: unsafe target name {name!r}")
+
     def test_similar_queue_flag_is_not_reserved(self) -> None:
         s = self.load("a|g/h|Go|r\t--run-id-suffix=shared\n")
         self.assertEqual(s.task_flags, ["--run-id-suffix=shared"])
@@ -656,6 +668,26 @@ class TestRunTask(WorkerBase):
         self.assertRegex(s.lines[-1], r"^FAIL  #1 footest  \(exit=7, \d+s, attempt 1\)$")
         self.assertEqual((Path(s.log_dir) / "status" / "0").read_text(), "failed\n")
         self.assertEqual(s.sleeps, [])
+
+    def test_task_log_open_error_counts_as_failed(self) -> None:
+        root = self.root()
+        self.seed_repo(root, "team/svc", "bar")
+        s = self.sched()
+        self.task(s, "team/svc|foo/bar|Go|r")
+        s.run_task(0)
+        self.assertRegex(s.lines[-1], r"^FAIL  #1 team/svc  \(launch error: FileNotFoundError: ")
+        self.assertEqual((Path(s.log_dir) / "status" / "0").read_text(), "failed\n")
+        self.assertEqual(s.summary(), 1)
+
+    def test_launch_error_counts_as_failed(self) -> None:
+        root = self.root()
+        self.seed_repo(root, "footest", "bar")
+        s = self.sched()
+        self.task(s, "footest|foo/bar|Go|r")
+        with patch("specular.schedulerlib.subprocess.run", side_effect=OSError(24, "Too many open files")):
+            s.run_task(0)
+        self.assertEqual(s.lines[-1], "FAIL  #1 footest  (launch error: OSError: [Errno 24] Too many open files)")
+        self.assertEqual((Path(s.log_dir) / "status" / "0").read_text(), "failed\n")
 
     def test_transient_retries_then_succeeds(self) -> None:
         root = self.root()

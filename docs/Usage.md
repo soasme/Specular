@@ -178,7 +178,7 @@ specular run \
   "cometbft|cometbft/cometbft|Go|Tendermint BFT"
 ```
 
-Quote the target descriptor, because `|` is special in the shell. Its fields are the output name, the GitHub repository, the primary language, and the reference algorithm or design document.
+Quote the target descriptor, because `|` is special in the shell. Its fields are the output name, the GitHub repository, the primary language, and the reference algorithm or design document. The output name must be a single folder name, without `/` or `..`.
 
 By default Specular works in the `--artifact` checkout itself, and harness generation and bug reproduction may modify it. Add `--keep-original` to work on a private copy instead; see [Output Structure](#output-structure).
 
@@ -399,11 +399,15 @@ Open `runs/latest/index.md` to select a target. Its `.specular-output/` director
 
 | Report | What to look for |
 |---|---|
-| `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity within each group. Check the conditions and validation limits before applying a result. |
-| `confirmed-bugs.md` | Compare confirmed bugs, severity and impact. Follow a bug number for the trigger, root cause, evidence and suggested fix. |
+| `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity, then likelihood, within each group. Check the conditions and validation limits before applying a result. |
+| `confirmed-bugs.md` | Compare confirmed bugs by severity, likelihood and impact. Follow a bug number for the trigger, root cause, evidence and suggested fix. |
 | `index.md` | Find models, validation records, per-finding tests, investigations, logs and discussions. |
 
 Bug numbers match across reports for the same target and run. Select a method in **Reproduction** to open the corresponding test when available. The details retain the observed trial counts. “Reproduced” means the method was not recorded. “Newly identified” reflects the prior reports Specular could find. A bug fixed upstream can still affect the tested revision.
+
+Severity says how bad a bug is. Likelihood says how easily a user can hit it. `High` means normal use can hit it. `Medium` needs something more, such as an optional feature or a narrow race. `Low` needs an unusual combination, such as a rare setup, or several events that must also hit a narrow race. Likelihood is a judgment from the evidence, not a measured probability. Only reproduced bugs have a likelihood rating.
+
+Incremental CI shows likelihood when available. If CI reuses a previous confirmation, it keeps the recorded likelihood and trigger conditions. An unrated bug stays unrated until it is reassessed. Likelihood does not change the CI verdict.
 
 With `--skip-classification`, Specular produces no new ratings. A change to the confirmation results invalidates previous ratings. See `pipeline-summary.md` in the run directory for stage status.
 
@@ -411,9 +415,47 @@ With `--skip-classification`, Specular produces no new ratings. A change to the 
 
 `--no-isolate` selects the legacy layout, which writes to `.specular-output/` in the current directory, or `<name>/.specular-output/` for several targets. It cannot be combined with `--keep-original`.
 
+### Specs in Your Repository
+
+Set `SPECULAR_SPECS_DIR` to review and commit the specs next to the code. Spec generation and validation, including repairs, then also copy each target's `.tla` and `.cfg` files into its source repository. By default nothing is copied.
+
+```bash
+SPECULAR_SPECS_DIR=.specular/specs specular run mysys --artifact=/path/to/repo
+```
+
+```text
+<artifact>/.specular/specs/<name>/
+├── base.tla
+├── base.cfg
+├── MC.tla
+├── MC.cfg
+├── Trace.tla
+├── Trace.cfg
+└── ...          # Other modules and configs, such as MC_hunt_*.cfg
+```
+
+A relative path starts at the source repository (the `--artifact` directory) and must stay inside it; an absolute path is used as is. Each target gets its own `<name>/` below it. A resumed run keeps the setting it was created with.
+
+Every copy overwrites files with the same name, including specs you wrote or edited yourself, so choose a folder without your own specs and commit changes you want to keep. It does not delete files that Specular no longer generates. Agents in a later run on the same checkout can read the copied specs; delete them first if you want an analysis that starts from the code alone.
+
+Each `.tla` file ends with the Specular version and the commit that was checked out when it was copied; uncommitted changes are not recorded, and the commit is `unknown` without Git. The run directory keeps its own copy, which is the one that later steps read.
+
+With `--keep-original`, which CI runs with `--ci-dir` always use, a relative folder is in the private source copy, so the specs appear in `changes.patch` and your checkout does not change. An absolute folder is written directly, even if it is in your checkout. Incremental CI runs do not write this copy.
+
 ## TLC Resources
 
-TLC can use substantial memory and temporary disk space. The bundled `scripts/tlc/run_model_check.sh` stores states under `TMPDIR` (or `/tmp`); set `TLC_STATE_DIR` to a larger or faster file system when needed.
+TLC can use substantial memory and temporary disk space. During model checking and trace validation, it writes its state files, which can take many GB, to the system temporary directory (usually `/tmp`), and Specular deletes them when TLC ends. To use a larger or faster disk, set `TMPDIR` to an existing directory on it before you start Specular:
+
+```bash
+TMPDIR=/data/tmp specular run ...
+```
+
+| Variable | What it moves |
+|---|---|
+| `TMPDIR` | TLC state files and other temporary files |
+| `TLC_STATE_DIR` | Only TLC state files; it takes precedence over `TMPDIR` |
+
+If an agent runs TLC directly with `java`, neither variable applies, and the state files stay where the agent ran it.
 
 All TLC processes of a run share one memory budget: by default, 80% of the memory available when the first TLC starts. A TLC launch that would exceed the remaining budget is rejected before Java starts. To divide a machine among several runs, set the budget explicitly:
 
@@ -502,6 +544,16 @@ IronTLA selects CPU or GPU automatically. Set `SPECULAR_IRONTLA_GPU=off` for CPU
 
 Use TLC for JSON counterexamples (`-j`), simulation files (`-f`), periodic checkpoints (`-k` other than 0) or action composition (`-A`). Memory settings `-m` and `-M` reserve their sum against the shared budget (1G each by default). They do not cap native memory use.
 
+### Checking counterexamples with TLC
+
+When another checker reports an invariant violation (exit 12), Specular uses TLC’s Java API to check the reported initial state, each transition and the named invariant at the last state. TLC checks the state constraint before the action constraint. A false constraint stops further exploration but still allows an invariant violation on the last state. If a constraint fails to evaluate, the trace is unconfirmed.
+
+Successful checks are silent. If a step fails or TLC cannot verify the path, the log shows `TLC replay: unconfirmed` with a reason. `wait_tlc` returns the same message in `replay_warning`. The original exit code stays 12. A warning means the path needs review. For example, `ALIAS` can hide state values, so Specular marks these traces as unconfirmed.
+
+Specular reads TLC-style printed states by default. A temporary module preserves TLA+ values such as sets and functions. The original spec and configuration stay unchanged. Backends can set `REPLAY_FORMAT=json` to request a JSON trace as WarpSpec does, or `REPLAY_FORMAT=none` for unsupported formats. Specular checks the JSON against the typed states. Without printed values, only integer and Boolean JSON states are supported. JSON traces go to `<log>.trace.json` unless you specify a path with `-j`.
+
+Replay uses one worker, a 256 MiB heap and 128 MiB of direct memory. It has up to 60 seconds within the remaining check budget. It skips TLC itself, clean runs, `-C` (multiple violations), deadlocks and liveness errors.
+
 ## Resuming a Run
 
 Use a stable ID when a run may need to be resumed:
@@ -540,7 +592,7 @@ Most users should run `specular run`, which executes every step in order. The co
 | `harness` | Instruments the implementation and runs test scenarios to collect execution traces | Source and generated specifications | `harness/` and `traces/*.ndjson` |
 | `validate` | Checks real traces against the specification, runs TLC, and investigates counterexamples | Source, specifications, harness, and traces | `spec/bug-report.md`, `spec/findings.json`, TLC output, and `spec/changelog.md` |
 | `confirm` | Audits and reproduces each candidate bug against the real implementation | Source, modeling brief, and bug report | `confirmed-bugs.md`, reproduction tests, and any repair requests |
-| `classify` | Assigns severity and prepares the concise findings text used by the target summary | Full confirmation record | Ratings in `confirmed-bugs.md` and findings in `summary.md` |
+| `classify` | Assigns severity and likelihood and prepares the concise findings text used by the target summary | Full confirmation record | Ratings in `confirmed-bugs.md` and findings in `summary.md` |
 
 For example, run only the code analysis with Codex:
 
@@ -557,13 +609,15 @@ Later steps take only the target `name`. Keep passing `--artifact` to `specgen`,
 specular specgen --agent=codex --artifact=/path/to/source name
 ```
 
-A single-target command uses `.specular-output/` in the current directory, and a multi-target command uses `<name>/.specular-output/`; when `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`.
+A single-target command uses `.specular-output/` in the current directory, and a multi-target command uses `<name>/.specular-output/`; when `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`. Each target in one command needs its own name; names that differ only in letter case count as the same.
 
 Use `--check` to check a step's input paths without starting an agent. It does not validate file contents:
 
 ```bash
 specular validate --check --artifact=/path/to/source name
 ```
+
+When an agent finishes a step, the step fails if a file the next step needs is empty.
 
 ## CLI Reference
 
